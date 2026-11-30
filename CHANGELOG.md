@@ -1,3 +1,11 @@
+# v0.15.283 (2026-11-30)
+
+## Fix: the Thinking-Signature Strip Only Ran on Claude-Code Passthrough
+- **Strip at dispatch, for every Anthropic-shaped body (`open-sse/handlers/chatCore.js`, `tests/unit/claude-thinking-signature-dispatch.test.js`)**:
+  - v0.15.282 fixed the *source* of the fabricated signature, but the guard itself still ran only in the Claude-Code native-passthrough branch. A plain `/v1/messages` call (no `claude-cli` user-agent) reached dispatch with `signature: "reasoning"` intact and produced the same live `400 Invalid 'signature' in 'thinking' block` — verified against the running 0.15.282 gateway.
+  - `stripSyntheticClaudeSignatures` now runs once more at dispatch whenever `finalFormat === "claude"`, covering passthrough, plain Claude-format clients and OpenAI→Claude translation with one call site.
+  - Regression test asserts on the exact body handed to the executor (RED on the base commit, GREEN here).
+
 # v0.15.282 (2026-11-30)
 
 ## Fix `400 Invalid signature in thinking block` When a Combo Continues on Anthropic
