@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # v0.15.283 (2026-11-30)
 
 ## Fix: the Thinking-Signature Strip Only Ran on Claude-Code Passthrough
@@ -6,6 +7,8 @@
   - `stripSyntheticClaudeSignatures` now runs once more at dispatch whenever `finalFormat === "claude"`, covering passthrough, plain Claude-format clients and OpenAI→Claude translation with one call site.
   - Regression test asserts on the exact body handed to the executor (RED on the base commit, GREEN here).
 
+=======
+>>>>>>> origin/master
 # v0.15.282 (2026-11-30)
 
 ## Fix `400 Invalid signature in thinking block` When a Combo Continues on Anthropic
