@@ -474,6 +474,14 @@ export function filterAutoComboModelsByRuntime(
       if (!activeConnIdsByProvider.has(c.provider)) activeConnIdsByProvider.set(c.provider, []);
       activeConnIdsByProvider.get(c.provider).push(c.id);
     }
+    // Which connections have synced at least one model? Used to decide whether
+    // an unrecorded dynamic id is "unknown" or just "cold cache". One pass, not
+    // one per candidate.
+    const syncedConnIds = new Set();
+    for (const key of Object.keys(syncedModels)) {
+      const colon = key.indexOf(":");
+      if (colon > 0) syncedConnIds.add(key.slice(0, colon));
+    }
     const withoutStale = filtered.filter((ref) => {
       const slash = typeof ref === "string" ? ref.indexOf("/") : -1;
       if (slash <= 0) return true;
@@ -489,13 +497,22 @@ export function filterAutoComboModelsByRuntime(
       const connIds = activeConnIdsByProvider.get(providerId) || [];
       if (connIds.length === 0) return true;
       let sawStale = false;
+      let sawEntry = false;
       for (const connId of connIds) {
         const entry = syncedModels[`${connId}:${modelId}`];
         if (!entry) continue;
+        sawEntry = true;
         if (entry.status === "active") return true;
         if (entry.status === "stale") sawStale = true;
       }
-      return !sawStale;
+      if (sawStale) return false;
+      // Dynamic-only id with NO sync record on any active connection: the
+      // cache never saw it served, so it is unknown, not live. Keeping it made
+      // auto/best-free-1m advertise ids upstream answers "Model is unavailable"
+      // (opencode space-bunny-free / fledge-alpha-free). A connection that has
+      // synced nothing at all keeps its members (fail-open on cold cache).
+      if (sawEntry) return true;
+      return !connIds.some((connId) => syncedConnIds.has(connId));
     });
     if (withoutStale.length > 0) filtered = withoutStale;
   }

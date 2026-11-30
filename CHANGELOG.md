@@ -1,3 +1,13 @@
+# v0.15.279 (2026-11-30)
+
+## Fix `zcode` (Claude Code with many MCP tools) Failing on opencode-go, and `auto/*` Advertising Never-Synced Models
+- **Tool cap no longer refuses (`open-sse/handlers/chatCore.js`, `tests/unit/tool-cap-refusal.test.js`)**:
+  - A request that is being translated to another format and exceeds the provider's `maxTools` (opencode / opencode-go / any OpenAI target → 128) used to return a local `400 unsupported_request` ("… were not truncated") whenever input was preserved. Preserving input became the normal path for any long conversation (≥100k estimated tokens) and for every Claude Code client, so a 156-tool agent request could never reach opencode-go at all — live evidence: `All models failed | Unsupported request: Provider opencode-go accepts at most 128 tools` in combo `9-ocg-free`, even while quota was available.
+  - The cap now always applies (`capTools` + a `TOOLCAP` warn naming the loss). The refusal is unreachable in the translated path anyway: a same-format native request is already gated out by `preserveNativeClaudeRequest`, so the upstream limit is unavoidable and truncating (visibly) beats failing the whole turn.
+- **`auto/*` drops never-synced dynamic members (`open-sse/services/autoCombo/virtualFactory.js`, `tests/unit/auto-combo-runtime-filter.test.js`)**:
+  - `filterAutoComboModelsByRuntime` only dropped dynamic-only ids marked `status: "stale"`. An id present in the `modelCapabilities` cache with **no `syncedModels` record at all** survived and reached the wire, where upstream answers `400 Model is unavailable` — live: `auto/best-free-1m` advertised `opencode/space-bunny-free` and `opencode/fledge-alpha-free` (both dead), spending a fallback hop each request.
+  - A dynamic-only member now survives only when no active connection for that provider has synced anything yet (cold cache, fail-open); once the provider has a sync record, an unrecorded member is treated as unknown and skipped.
+
 # v0.15.278 (2026-11-28)
 
 ## Fix Gateway Deployment: Auto-Restart After OOM Kill + Memory Cap
