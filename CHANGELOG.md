@@ -1,4 +1,17 @@
-<<<<<<< HEAD
+# v0.15.286 (2026-12-01)
+
+## Fix: DeepSeek DSML `invoke` Tool Calls Were Dropped and Leaked as Text
+- **Native DSML invoke blocks now parse (`open-sse/translator/concerns/universalToolParser.js`, `open-sse/transformer/streamToolShim.js`, `tests/unit/universal-tool-engine.test.js`)**:
+  - DeepSeek writes the tool namespace with the **fullwidth vertical bar** (U+FF5C, two of them), not `|`: `<｜｜DSML｜｜tool_calls>` / `<｜｜DSML｜｜invoke name="X">` / `<｜｜DSML｜ parameter name="k" string="true">v</｜｜DSML｜｜parameter>`. The parser only knew the bare `<｜｜DSML｜｜>` / `</｜｜DSML｜｜>` wrapper, so this native form matched nothing.
+  - Live symptom: the model's tool call arrived as plain assistant text with the raw tags still in it — the client saw a "DSML" string instead of a tool call, and no tool ever ran.
+  - `parseDsmlInvokes` now handles `<｜｜DSML｜｜invoke name=…>` + `<｜｜DSML｜｜parameter name=… string="true|false">`. `string="true"` keeps the body verbatim, `string="false"` JSON-parses it (so `30` stays a number, not `"30"`). Undeclared tool names are rejected exactly as in the XML path. Prose before the block is preserved as assistant text.
+  - `DSML_MARKUP_REGEX` was also wrong: `｜｜DSML｜｜` is literally `|`, `|`, `D`, `S`, `M`, `L`, `|`, `|` with no `DSML` inside, so a leftover `<｜｜DSML｜｜tool_calls>` was never stripped. It is now built from the real namespace and covers `</?<NS><word>>` plus the legacy bare form.
+  - `streamToolShim` gained the same namespace in `TAG_PREFIXES` / `HAS_OPEN_TOOL_TAG` / `HAS_CLOSE_TOOL_TAG` / `extractUnclosedBuffer`; otherwise a streamed DSML block is flushed as text before the parser ever sees it.
+  - Two regression tests: native invoke with a mixed string/number parameter, and prose-plus-invoke with an undeclared tool dropped. Both fail on the pre-fix parser (verified by reverting it).
+- **Parsed tool calls get unique ids, and a streamed DSML block is parsed whole (`universalToolParser.js`, `streamToolShim.js`)**:
+  - Text-parsed calls used the request-side deterministic id `call_msg0_tc0_<name>`, restarted for every parse round. Live 2026-12-01: one DSML block with two `shell` invokes was parsed in two rounds, both got `call_msg0_tc0_shell`, and opencode failed the turn with `Duplicate tool input start: call_msg0_tc0_shell`. Ids are now `call_<random16>_<name>`.
+  - The stream shim parsed as soon as any `</｜｜DSML｜｜…>` closer appeared, i.e. at the first `</…parameter>`, before the invoke was complete: no call was found and the tags leaked as text. It now waits for `</…invoke>`, or for `</…tool_calls>` / `</tool_call>` when the block has that wrapper. If the stream ends with the invokes closed but the wrapper still open, the buffer is parsed at flush instead of being emitted as raw DSML text.
+
 # v0.15.285 (2026-12-01)
 
 ## Fix: Remove the Invented 128-Tool Cap (It Was Truncating Providers That Have No Limit)
@@ -25,8 +38,6 @@
   - `stripSyntheticClaudeSignatures` now runs once more at dispatch whenever `finalFormat === "claude"`, covering passthrough, plain Claude-format clients and OpenAI→Claude translation with one call site.
   - Regression test asserts on the exact body handed to the executor (RED on the base commit, GREEN here).
 
-=======
->>>>>>> origin/master
 # v0.15.282 (2026-11-30)
 
 ## Fix `400 Invalid signature in thinking block` When a Combo Continues on Anthropic

@@ -7,6 +7,17 @@ import { repairAndParseJson } from "../translator/concerns/jsonAutoRepair.js";
 
 const MAX_BUFFER_SIZE = 64 * 1024; // 64KB safety cap against memory DoS
 
+// DeepSeek DSML namespace uses the fullwidth vertical bar (U+FF5C), not "|".
+const DSML_NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
+const DSML_OPEN = `<${DSML_NS}`;
+const DSML_CLOSE = `</${DSML_NS}`;
+// Parse a DSML block only once it is whole: "</…parameter>" closes mid-call, and inside a
+// <…tool_calls> wrapper every invoke must be parsed in one round (else the closer leaks as text).
+// A <tool_call> wrapper is closed by "</tool_call>", which HAS_CLOSE_TOOL_TAG already checks.
+const hasClosedDsmlBlock = (text) => text.includes("<tool_call>") ? false : text.includes(`${DSML_OPEN}tool_calls`)
+  ? text.includes(`${DSML_CLOSE}tool_calls>`)
+  : text.includes(`${DSML_CLOSE}invoke>`);
+
 const TAG_PREFIXES = [
   "<tool_call>",
   "<tool_use>",
@@ -17,11 +28,13 @@ const TAG_PREFIXES = [
   "</｜｜DSML｜｜>",
   "</｜｜",
   "<｜｜DSML｜｜>",
-  "<｜｜>"
+  "<｜｜>",
+  DSML_OPEN,
+  DSML_CLOSE
 ];
 
-const HAS_OPEN_TOOL_TAG = (text) => text.includes("<tool_call>") || text.includes("<tool_use>") || text.includes("<function_call>") || text.includes("<｜｜DSML｜｜>") || text.includes("<｜｜>");
-const HAS_CLOSE_TOOL_TAG = (text) => text.includes("</tool_call>") || text.includes("</tool_use>") || text.includes("</function_call>") || text.includes("</｜｜DSML｜｜>") || text.includes("</｜｜>");
+const HAS_OPEN_TOOL_TAG = (text) => text.includes("<tool_call>") || text.includes("<tool_use>") || text.includes("<function_call>") || text.includes("<｜｜DSML｜｜>") || text.includes("<｜｜>") || text.includes(DSML_OPEN);
+const HAS_CLOSE_TOOL_TAG = (text) => text.includes("</tool_call>") || text.includes("</tool_use>") || text.includes("</function_call>") || text.includes("</｜｜DSML｜｜>") || text.includes("</｜｜>") || hasClosedDsmlBlock(text);
 
 /**
  * Checks if the trailing characters of `text` match a partial prefix of any XML tool tag.
@@ -51,7 +64,8 @@ function extractUnclosedBuffer(text) {
     text.lastIndexOf("<tool_use>"),
     text.lastIndexOf("<function_call>"),
     text.lastIndexOf("<｜｜DSML｜｜>"),
-    text.lastIndexOf("<｜｜>")
+    text.lastIndexOf("<｜｜>"),
+    text.lastIndexOf(DSML_OPEN)
   ].filter(idx => idx !== -1);
 
   if (openIndices.length > 0) {
@@ -62,7 +76,8 @@ function extractUnclosedBuffer(text) {
       text.lastIndexOf("</function_call>"),
       text.lastIndexOf("</｜｜DSML｜｜>"),
       text.lastIndexOf("</｜｜>"),
-      text.lastIndexOf("</｜｜")
+      text.lastIndexOf("</｜｜"),
+      text.lastIndexOf(DSML_CLOSE)
     ].filter(idx => idx !== -1);
 
     const lastCloseCall = closeIndices.length > 0 ? Math.max(...closeIndices) : -1;
@@ -215,27 +230,7 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
               emitTextChunk(unclosedState.cleanText, json, clientFormat, controller);
             }
 
-            // For Claude format: close any open block before emitting tool_use blocks
-            if (clientFormat === "claude" && !textBlockClosed) {
-              if (openBlockIndex >= 0) {
-                // Close the currently open upstream block — but skip if its
-                // start was dropped (empty text block): emitting an orphan stop
-                // breaks Claude Code's block state machine and stalls it.
-                if (!droppedBlockIndices.has(openBlockIndex)) {
-                  const closeBlock = `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: openBlockIndex })}\n\n`;
-                  controller.enqueue(new TextEncoder().encode(closeBlock));
-                } else {
-                  droppedBlockIndices.delete(openBlockIndex);
-                }
-                openBlockIndex = -1;
-              } else if (nextBlockIndex === 0) {
-                // No upstream blocks seen — legacy: assume block 0 exists
-                const closeTextBlock = `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`;
-                controller.enqueue(new TextEncoder().encode(closeTextBlock));
-                nextBlockIndex = 1;
-              }
-              textBlockClosed = true;
-            }
+            closeTextBlockForClaude(controller);
 
             const totalCalls = parsed.toolCalls.length;
             for (let i = 0; i < totalCalls; i++) {
@@ -329,6 +324,30 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
       } else {
         pendingEventName = "";
       }
+    }
+  }
+
+  // For Claude format: close any open block before emitting tool_use blocks
+  function closeTextBlockForClaude(controller) {
+    if (clientFormat === "claude" && !textBlockClosed) {
+      if (openBlockIndex >= 0) {
+        // Close the currently open upstream block — but skip if its
+        // start was dropped (empty text block): emitting an orphan stop
+        // breaks Claude Code's block state machine and stalls it.
+        if (!droppedBlockIndices.has(openBlockIndex)) {
+          const closeBlock = `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: openBlockIndex })}\n\n`;
+          controller.enqueue(new TextEncoder().encode(closeBlock));
+        } else {
+          droppedBlockIndices.delete(openBlockIndex);
+        }
+        openBlockIndex = -1;
+      } else if (nextBlockIndex === 0) {
+        // No upstream blocks seen — legacy: assume block 0 exists
+        const closeTextBlock = `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`;
+        controller.enqueue(new TextEncoder().encode(closeTextBlock));
+        nextBlockIndex = 1;
+      }
+      textBlockClosed = true;
     }
   }
 
@@ -458,6 +477,21 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
       if (sseLineBuffer.trim().length > 0) {
         processLine(sseLineBuffer, controller);
         sseLineBuffer = "";
+      }
+
+      // Stream ended inside a tool tag (e.g. DSML invokes closed but the <…tool_calls> wrapper never was):
+      // parse what we have rather than dropping the calls as raw text.
+      if (inToolTag && textBuffer) {
+        const parsed = parseUniversalToolCalls(textBuffer, declaredNames);
+        if (parsed.hasToolCalls) {
+          if (parsed.text && parsed.text.trim()) emitTextChunk(parsed.text, null, clientFormat, controller);
+          closeTextBlockForClaude(controller);
+          for (const tc of parsed.toolCalls) {
+            emitToolCallChunk(tc, toolCallCounter++, clientFormat, controller);
+            hasEmittedToolCalls = true;
+          }
+          textBuffer = "";
+        }
       }
 
       // Emit any remaining text in textBuffer

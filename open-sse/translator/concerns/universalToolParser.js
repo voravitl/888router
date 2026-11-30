@@ -3,11 +3,56 @@
 // and converts them to standard tool_calls format with Strict Schema Name Matching.
 
 import { repairAndParseJson } from "./jsonAutoRepair.js";
-import { generateToolCallId } from "./toolCall.js";
+import { randomUUID } from "node:crypto";
+
+// Response-side ids must be unique: a stream can parse several blocks and a session many turns,
+// and a repeated id ("call_msg0_tc0_shell") makes clients reject it as "Duplicate tool input start".
+function newToolCallId(name) {
+  return `call_${randomUUID().replace(/-/g, "").slice(0, 16)}_${String(name).replace(/[^a-zA-Z0-9_-]/g, "")}`;
+}
 
 const XML_TOOL_CALL_REGEX = /<(?:tool_call|tool_use|function_call)>([\s\S]*?)(?:<\/(?:tool_call|tool_use|function_call|｜｜DSML｜｜|｜｜)>|(?=<(?:tool_call|tool_use|function_call)>))/gi;
 const MARKDOWN_JSON_REGEX = /```json\s*(\{[\s\S]*?"name"[\s\S]*?\})\s*```/gi;
-const DSML_MARKUP_REGEX = /<\/(?:｜｜DSML｜｜|｜｜|tool_call|tool_use|function_call)>|<(?:｜｜DSML｜｜|｜｜)>/gi;
+
+// DeepSeek emits tags built from the fullwidth vertical bar (U+FF5C), not "|".
+// Native form: <｜｜DSML｜｜tool_calls> <｜｜DSML｜｜invoke name="X"> <｜｜DSML｜｜parameter name="k">v</｜｜DSML｜｜parameter>
+const DSML_NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
+const DSML_INVOKE_REGEX = new RegExp(
+  `<${DSML_NS}invoke\\s+name="([^"]+)"[^>]*>([\\s\\S]*?)</${DSML_NS}invoke>`, "gi");
+const DSML_PARAM_REGEX = new RegExp(
+  `<${DSML_NS}parameter\\s+name="([^"]+)"(?:\\s+string="(true|false)")?[^>]*>([\\s\\S]*?)</${DSML_NS}parameter>`, "gi");
+const DSML_MARKUP_REGEX = new RegExp(
+  `</?${DSML_NS}[\\w_]*[^>]*>|<\\/(?:tool_call|tool_use|function_call)>|<(?:｜｜DSML｜｜|｜｜)>`, "gi");
+
+/** DSML <parameter> body: string="true" stays verbatim, otherwise parse as JSON. */
+function decodeDsmlParam(raw, isString) {
+  const value = raw.trim();
+  if (isString === "true") return value;
+  try { return JSON.parse(value); } catch { return value; }
+}
+
+/** Parses native DeepSeek DSML invoke blocks into OpenAI tool_calls. */
+function parseDsmlInvokes(text, declaredToolNames) {
+  const calls = [];
+  DSML_INVOKE_REGEX.lastIndex = 0;
+  let m;
+  while ((m = DSML_INVOKE_REGEX.exec(text)) !== null) {
+    const name = m[1];
+    if (declaredToolNames.size > 0 && !declaredToolNames.has(name)) continue;
+    const args = {};
+    DSML_PARAM_REGEX.lastIndex = 0;
+    let p;
+    while ((p = DSML_PARAM_REGEX.exec(m[2])) !== null) {
+      args[p[1]] = decodeDsmlParam(p[3], p[2]);
+    }
+    calls.push({
+      id: newToolCallId(name),
+      type: "function",
+      function: { name, arguments: JSON.stringify(args) }
+    });
+  }
+  return calls;
+}
 
 /**
  * Extracts declared tool names from body.tools array for Strict Schema Name Matching
@@ -56,13 +101,22 @@ export function parseUniversalToolCalls(text, declaredToolNames = new Set()) {
         : JSON.stringify(parsed.arguments || {});
 
       toolCalls.push({
-        id: generateToolCallId(0, toolCalls.length, toolName),
+        id: newToolCallId(toolName),
         type: "function",
         function: {
           name: toolName,
           arguments: toolArgs
         }
       });
+    }
+  }
+
+  // 1b. Native DeepSeek DSML invoke blocks (no <tool_call> wrapper)
+  if (toolCalls.length === 0) {
+    const dsmlCalls = parseDsmlInvokes(text, declaredToolNames);
+    if (dsmlCalls.length > 0) {
+      toolCalls.push(...dsmlCalls);
+      cleanText = cleanText.replace(DSML_INVOKE_REGEX, "").trim();
     }
   }
 
@@ -80,7 +134,7 @@ export function parseUniversalToolCalls(text, declaredToolNames = new Set()) {
           : JSON.stringify(parsed.arguments || {});
 
         toolCalls.push({
-          id: generateToolCallId(0, toolCalls.length, toolName),
+          id: newToolCallId(toolName),
           type: "function",
           function: {
             name: toolName,

@@ -425,6 +425,38 @@ describe("Universal Tool Call & MCP Engine", () => {
     expect(JSON.parse(parsed.toolCalls[0].function.arguments).command).toContain("git status");
     expect(parsed.text).toBeNull();
   });
+
+  it("parses native DeepSeek DSML invoke blocks (fullwidth bar namespace, no <tool_call> wrapper)", () => {
+    const NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
+    const O = `<${NS}`;
+    const C = `</${NS}`;
+    const raw = `${O}tool_calls>\n${O}invoke name="terminal">\n${O}parameter name="command" string="true">ls -la /tmp</${NS}parameter>\n${O}parameter name="timeout" string="false">30</${NS}parameter>\n${C}invoke>\n${C}tool_calls>`;
+
+    const parsed = parseUniversalToolCalls(raw, new Set(["terminal"]));
+    expect(parsed.hasToolCalls).toBe(true);
+    expect(parsed.toolCalls.length).toBe(1);
+    expect(parsed.toolCalls[0].function.name).toBe("terminal");
+    const args = JSON.parse(parsed.toolCalls[0].function.arguments);
+    expect(args.command).toBe("ls -la /tmp");
+    // string="false" means the body is JSON, so it must land as a number
+    expect(args.timeout).toBe(30);
+    expect(parsed.text).toBeNull();
+  });
+
+  it("keeps prose before a DSML invoke and drops undeclared tools", () => {
+    const NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
+    const O = `<${NS}`;
+    const C = `</${NS}`;
+    const prose = `จะรันคำสั่งให้นะ\n${O}invoke name="bash">${O}parameter name="command" string="true">echo hi</${NS}parameter>${C}invoke>`;
+    const proseParsed = parseUniversalToolCalls(prose, new Set(["bash"]));
+    expect(proseParsed.hasToolCalls).toBe(true);
+    expect(proseParsed.text).toBe("จะรันคำสั่งให้นะ");
+
+    const undeclared = `${O}invoke name="nope">${O}parameter name="x" string="true">1</${NS}parameter>${C}invoke>`;
+    const rej = parseUniversalToolCalls(undeclared, new Set(["bash"]));
+    expect(rej.hasToolCalls).toBe(false);
+    expect(rej.text).not.toContain("｜DSML｜");
+  });
 });
 
 describe("resolveUniversalToolsMode precedence", () => {
@@ -468,5 +500,43 @@ describe("resolveUniversalToolsMode precedence", () => {
     // the env kill-switch must force OFF.
     expect(shouldInjectUniversalToolPrompt(body, { model: "qwen2.5", provider: "ollama", capabilities: { tools: true } }, { universalToolsMode: "auto" })).toBe(false);
   });
-});
 
+  it("streams a DSML block with two invokes as two tool calls with distinct ids and no leaked tags", async () => {
+    const NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
+    const text = `a<${NS}tool_calls><${NS}invoke name="shell"><${NS}parameter name="command" string="true">ls</${NS}parameter></${NS}invoke>`
+      + `<${NS}invoke name="shell"><${NS}parameter name="command" string="true">pwd</${NS}parameter></${NS}invoke></${NS}tool_calls>`;
+    const run = async () => {
+      const shim = createStreamToolShimTransformStream([{ name: "shell" }], "openai");
+      const writer = shim.writable.getWriter();
+      const readPromise = new Response(shim.readable).text();
+      // 3-char chunks so the parser sees "</…parameter>" long before the block is whole
+      for (let i = 0; i < text.length; i += 3) {
+        await writer.write(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text.slice(i, i + 3) } }] })}\n\n`));
+      }
+      await writer.close();
+      return readPromise;
+    };
+    const out = await run();
+    const ids = [...out.matchAll(/"id":"(call_[^"]+)"/g)].map((m) => m[1]);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+    expect(out).not.toContain("DSML");
+    // ids must also differ across responses: clients reject a reused id ("Duplicate tool input start")
+    const ids2 = [...(await run()).matchAll(/"id":"(call_[^"]+)"/g)].map((m) => m[1]);
+    expect(ids2.some((id) => ids.includes(id))).toBe(false);
+  });
+
+  it("parses DSML invokes at stream end when the <…tool_calls> wrapper is never closed", async () => {
+    const NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
+    const text = `<${NS}tool_calls><${NS}invoke name="shell"><${NS}parameter name="command" string="true">ls</${NS}parameter></${NS}invoke>`;
+    const shim = createStreamToolShimTransformStream([{ name: "shell" }], "openai");
+    const writer = shim.writable.getWriter();
+    const readPromise = new Response(shim.readable).text();
+    await writer.write(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`));
+    await writer.close();
+    const out = await readPromise;
+    expect(out).toContain('"name":"shell"');
+    expect(out).toContain('"finish_reason":"tool_calls"');
+    expect(out).not.toContain("DSML");
+  });
+});
