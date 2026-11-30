@@ -1,4 +1,13 @@
 <<<<<<< HEAD
+# v0.15.284 (2026-11-30)
+
+## Fix: a Paid-Model 429 Locked the Whole Account, Killing Free Models (`ocg`)
+- **Quota 429 is per-model on `opencode-go` too (`src/sse/services/auth.js`, `tests/unit/model-lock-scope-free-vs-paid.test.js`)**:
+  - Live 2026-11-30: `ocg/qwen3.8-max` (paid, monthly bucket) hit `GoUsageLimitError`. The classifier saw the word "limit", treated the 429 as account-level and wrote `modelLock___all` + `rateLimitedUntil` + `unavailableUntil`.
+  - `isModelLockActive` reads `modelLock___all` for EVERY model, so `ocg/hy4-flash-free` then answered `all 1 accounts locked for hy4-flash-free` for ~28 minutes **without reaching upstream** — while a direct call with the same key answered 200 (its bucket is `rolling`, which was at 0%).
+  - `resolvedProvider === "opencode-go"` now joins `opencode` in the per-model-quota set: a 429 parks only the failing model, never the account. 402/403 keep their account-wide semantics.
+- The three opencode-go free ids and the paid ones genuinely do not share a quota window (`/zen/go/v1/usage`: `rolling` vs `monthly`), so one bucket cannot justify locking the other.
+
 # v0.15.283 (2026-11-30)
 
 ## Fix: the Thinking-Signature Strip Only Ran on Claude-Code Passthrough
