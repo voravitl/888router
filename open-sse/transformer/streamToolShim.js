@@ -7,6 +7,11 @@ import { repairAndParseJson } from "../translator/concerns/jsonAutoRepair.js";
 
 const MAX_BUFFER_SIZE = 64 * 1024; // 64KB safety cap against memory DoS
 
+// DeepSeek DSML namespace uses the fullwidth vertical bar (U+FF5C), not "|".
+const DSML_NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
+const DSML_OPEN = `<${DSML_NS}`;
+const DSML_CLOSE = `</${DSML_NS}`;
+
 const TAG_PREFIXES = [
   "<tool_call>",
   "<tool_use>",
@@ -17,11 +22,13 @@ const TAG_PREFIXES = [
   "</｜｜DSML｜｜>",
   "</｜｜",
   "<｜｜DSML｜｜>",
-  "<｜｜>"
+  "<｜｜>",
+  DSML_OPEN,
+  DSML_CLOSE
 ];
 
-const HAS_OPEN_TOOL_TAG = (text) => text.includes("<tool_call>") || text.includes("<tool_use>") || text.includes("<function_call>") || text.includes("<｜｜DSML｜｜>") || text.includes("<｜｜>");
-const HAS_CLOSE_TOOL_TAG = (text) => text.includes("</tool_call>") || text.includes("</tool_use>") || text.includes("</function_call>") || text.includes("</｜｜DSML｜｜>") || text.includes("</｜｜>");
+const HAS_OPEN_TOOL_TAG = (text) => text.includes("<tool_call>") || text.includes("<tool_use>") || text.includes("<function_call>") || text.includes("<｜｜DSML｜｜>") || text.includes("<｜｜>") || text.includes(DSML_OPEN);
+const HAS_CLOSE_TOOL_TAG = (text) => text.includes("</tool_call>") || text.includes("</tool_use>") || text.includes("</function_call>") || text.includes("</｜｜DSML｜｜>") || text.includes("</｜｜>") || text.includes(DSML_CLOSE);
 
 /**
  * Checks if the trailing characters of `text` match a partial prefix of any XML tool tag.
@@ -51,7 +58,8 @@ function extractUnclosedBuffer(text) {
     text.lastIndexOf("<tool_use>"),
     text.lastIndexOf("<function_call>"),
     text.lastIndexOf("<｜｜DSML｜｜>"),
-    text.lastIndexOf("<｜｜>")
+    text.lastIndexOf("<｜｜>"),
+    text.lastIndexOf(DSML_OPEN)
   ].filter(idx => idx !== -1);
 
   if (openIndices.length > 0) {
@@ -62,7 +70,8 @@ function extractUnclosedBuffer(text) {
       text.lastIndexOf("</function_call>"),
       text.lastIndexOf("</｜｜DSML｜｜>"),
       text.lastIndexOf("</｜｜>"),
-      text.lastIndexOf("</｜｜")
+      text.lastIndexOf("</｜｜"),
+      text.lastIndexOf(DSML_CLOSE)
     ].filter(idx => idx !== -1);
 
     const lastCloseCall = closeIndices.length > 0 ? Math.max(...closeIndices) : -1;

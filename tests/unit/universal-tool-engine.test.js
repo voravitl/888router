@@ -425,6 +425,38 @@ describe("Universal Tool Call & MCP Engine", () => {
     expect(JSON.parse(parsed.toolCalls[0].function.arguments).command).toContain("git status");
     expect(parsed.text).toBeNull();
   });
+
+  it("parses native DeepSeek DSML invoke blocks (fullwidth bar namespace, no <tool_call> wrapper)", () => {
+    const NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
+    const O = `<${NS}`;
+    const C = `</${NS}`;
+    const raw = `${O}tool_calls>\n${O}invoke name="terminal">\n${O}parameter name="command" string="true">ls -la /tmp</${NS}parameter>\n${O}parameter name="timeout" string="false">30</${NS}parameter>\n${C}invoke>\n${C}tool_calls>`;
+
+    const parsed = parseUniversalToolCalls(raw, new Set(["terminal"]));
+    expect(parsed.hasToolCalls).toBe(true);
+    expect(parsed.toolCalls.length).toBe(1);
+    expect(parsed.toolCalls[0].function.name).toBe("terminal");
+    const args = JSON.parse(parsed.toolCalls[0].function.arguments);
+    expect(args.command).toBe("ls -la /tmp");
+    // string="false" means the body is JSON, so it must land as a number
+    expect(args.timeout).toBe(30);
+    expect(parsed.text).toBeNull();
+  });
+
+  it("keeps prose before a DSML invoke and drops undeclared tools", () => {
+    const NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
+    const O = `<${NS}`;
+    const C = `</${NS}`;
+    const prose = `จะรันคำสั่งให้นะ\n${O}invoke name="bash">${O}parameter name="command" string="true">echo hi</${NS}parameter>${C}invoke>`;
+    const proseParsed = parseUniversalToolCalls(prose, new Set(["bash"]));
+    expect(proseParsed.hasToolCalls).toBe(true);
+    expect(proseParsed.text).toBe("จะรันคำสั่งให้นะ");
+
+    const undeclared = `${O}invoke name="nope">${O}parameter name="x" string="true">1</${NS}parameter>${C}invoke>`;
+    const rej = parseUniversalToolCalls(undeclared, new Set(["bash"]));
+    expect(rej.hasToolCalls).toBe(false);
+    expect(rej.text).not.toContain("｜DSML｜");
+  });
 });
 
 describe("resolveUniversalToolsMode precedence", () => {
