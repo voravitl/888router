@@ -500,5 +500,29 @@ describe("resolveUniversalToolsMode precedence", () => {
     // the env kill-switch must force OFF.
     expect(shouldInjectUniversalToolPrompt(body, { model: "qwen2.5", provider: "ollama", capabilities: { tools: true } }, { universalToolsMode: "auto" })).toBe(false);
   });
-});
 
+  it("streams a DSML block with two invokes as two tool calls with distinct ids and no leaked tags", async () => {
+    const NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
+    const text = `a<${NS}tool_calls><${NS}invoke name="shell"><${NS}parameter name="command" string="true">ls</${NS}parameter></${NS}invoke>`
+      + `<${NS}invoke name="shell"><${NS}parameter name="command" string="true">pwd</${NS}parameter></${NS}invoke></${NS}tool_calls>`;
+    const run = async () => {
+      const shim = createStreamToolShimTransformStream([{ name: "shell" }], "openai");
+      const writer = shim.writable.getWriter();
+      const readPromise = new Response(shim.readable).text();
+      // 3-char chunks so the parser sees "</…parameter>" long before the block is whole
+      for (let i = 0; i < text.length; i += 3) {
+        await writer.write(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text.slice(i, i + 3) } }] })}\n\n`));
+      }
+      await writer.close();
+      return readPromise;
+    };
+    const out = await run();
+    const ids = [...out.matchAll(/"id":"(call_[^"]+)"/g)].map((m) => m[1]);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+    expect(out).not.toContain("DSML");
+    // ids must also differ across responses: clients reject a reused id ("Duplicate tool input start")
+    const ids2 = [...(await run()).matchAll(/"id":"(call_[^"]+)"/g)].map((m) => m[1]);
+    expect(ids2.some((id) => ids.includes(id))).toBe(false);
+  });
+});

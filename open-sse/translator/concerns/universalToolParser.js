@@ -3,7 +3,13 @@
 // and converts them to standard tool_calls format with Strict Schema Name Matching.
 
 import { repairAndParseJson } from "./jsonAutoRepair.js";
-import { generateToolCallId } from "./toolCall.js";
+import { randomUUID } from "node:crypto";
+
+// Response-side ids must be unique: a stream can parse several blocks and a session many turns,
+// and a repeated id ("call_msg0_tc0_shell") makes clients reject it as "Duplicate tool input start".
+function newToolCallId(name) {
+  return `call_${randomUUID().replace(/-/g, "").slice(0, 16)}_${String(name).replace(/[^a-zA-Z0-9_-]/g, "")}`;
+}
 
 const XML_TOOL_CALL_REGEX = /<(?:tool_call|tool_use|function_call)>([\s\S]*?)(?:<\/(?:tool_call|tool_use|function_call|｜｜DSML｜｜|｜｜)>|(?=<(?:tool_call|tool_use|function_call)>))/gi;
 const MARKDOWN_JSON_REGEX = /```json\s*(\{[\s\S]*?"name"[\s\S]*?\})\s*```/gi;
@@ -40,7 +46,7 @@ function parseDsmlInvokes(text, declaredToolNames) {
       args[p[1]] = decodeDsmlParam(p[3], p[2]);
     }
     calls.push({
-      id: generateToolCallId(0, calls.length, name),
+      id: newToolCallId(name),
       type: "function",
       function: { name, arguments: JSON.stringify(args) }
     });
@@ -95,7 +101,7 @@ export function parseUniversalToolCalls(text, declaredToolNames = new Set()) {
         : JSON.stringify(parsed.arguments || {});
 
       toolCalls.push({
-        id: generateToolCallId(0, toolCalls.length, toolName),
+        id: newToolCallId(toolName),
         type: "function",
         function: {
           name: toolName,
@@ -128,7 +134,7 @@ export function parseUniversalToolCalls(text, declaredToolNames = new Set()) {
           : JSON.stringify(parsed.arguments || {});
 
         toolCalls.push({
-          id: generateToolCallId(0, toolCalls.length, toolName),
+          id: newToolCallId(toolName),
           type: "function",
           function: {
             name: toolName,

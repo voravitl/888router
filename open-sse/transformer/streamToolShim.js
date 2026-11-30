@@ -11,6 +11,12 @@ const MAX_BUFFER_SIZE = 64 * 1024; // 64KB safety cap against memory DoS
 const DSML_NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
 const DSML_OPEN = `<${DSML_NS}`;
 const DSML_CLOSE = `</${DSML_NS}`;
+// Parse a DSML block only once it is whole: "</…parameter>" closes mid-call, and inside a
+// <…tool_calls> wrapper every invoke must be parsed in one round (else the closer leaks as text).
+// A <tool_call> wrapper is closed by "</tool_call>", which HAS_CLOSE_TOOL_TAG already checks.
+const hasClosedDsmlBlock = (text) => text.includes("<tool_call>") ? false : text.includes(`${DSML_OPEN}tool_calls`)
+  ? text.includes(`${DSML_CLOSE}tool_calls>`)
+  : text.includes(`${DSML_CLOSE}invoke>`);
 
 const TAG_PREFIXES = [
   "<tool_call>",
@@ -28,7 +34,7 @@ const TAG_PREFIXES = [
 ];
 
 const HAS_OPEN_TOOL_TAG = (text) => text.includes("<tool_call>") || text.includes("<tool_use>") || text.includes("<function_call>") || text.includes("<｜｜DSML｜｜>") || text.includes("<｜｜>") || text.includes(DSML_OPEN);
-const HAS_CLOSE_TOOL_TAG = (text) => text.includes("</tool_call>") || text.includes("</tool_use>") || text.includes("</function_call>") || text.includes("</｜｜DSML｜｜>") || text.includes("</｜｜>") || text.includes(DSML_CLOSE);
+const HAS_CLOSE_TOOL_TAG = (text) => text.includes("</tool_call>") || text.includes("</tool_use>") || text.includes("</function_call>") || text.includes("</｜｜DSML｜｜>") || text.includes("</｜｜>") || hasClosedDsmlBlock(text);
 
 /**
  * Checks if the trailing characters of `text` match a partial prefix of any XML tool tag.
