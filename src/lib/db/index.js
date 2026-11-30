@@ -73,6 +73,9 @@ export {
   getModelDynamicCapabilities, getAllModelDynamicCapabilities, saveModelDynamicCapabilities,
 } from "./repos/syncedModelsRepo.js";
 
+// Retired-model pruning (driven by a successful provider sync)
+export { pruneRetiredModels } from "./repos/pruneRetiredModelsRepo.js";
+
 // Export/import full DB
 export async function exportDb() {
   const db = await getAdapter();

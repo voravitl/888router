@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "open-sse/providers/shared.js";
 import { parseCloudflareModelsResponse } from "@/lib/cloudflareAiModels";
 import { getProviderConnectionById } from "@/models";
-import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, isPublicModelsProvider } from "@/shared/constants/providers.js";
+import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, isPublicModelsProvider, getProviderAlias, ALIAS_TO_ID } from "@/shared/constants/providers.js";
 import { KiroService } from "@/lib/oauth/services/kiro";
 import { OllamaService } from "@/lib/oauth/services/ollama";
 import { GEMINI_CONFIG, ANTIGRAVITY_CONFIG } from "@/lib/oauth/constants/oauth";
@@ -90,6 +90,19 @@ const appendCodexReviewModels = (models) => models.flatMap((model) => {
 
 const parseCodexModels = (data) => appendCodexReviewModels(parseOpenAIStyleModels(data));
 
+// Every spelling a stored model string may use for this provider: the canonical
+// id plus the primary alias and any extra aliases (opencode → oc/zen/…), so a
+// prune matches whichever form the row was saved with.
+function providerAliasSpellings(providerId) {
+  const spellings = new Set([providerId]);
+  const primary = getProviderAlias(providerId);
+  if (primary) spellings.add(primary);
+  for (const [candidate, id] of Object.entries(ALIAS_TO_ID)) {
+    if (id === providerId) spellings.add(candidate);
+  }
+  return [...spellings];
+}
+
 // Enrich models with lastSyncedAt / firstSeenAt from the syncedModels kv.
 // Only stamps when models.length > 0 (empty list is a static-fallback signal).
 export async function buildModelsResponse({ provider, connectionId, models, warning, reconcile = true }) {
@@ -131,6 +144,37 @@ export async function buildModelsResponse({ provider, connectionId, models, warn
           }
         } catch (reconcileErr) {
           console.log("Failed to reconcile synced models:", reconcileErr?.message);
+        }
+
+        // ...and then actually REMOVE those ghost rows, together with every
+        // alias / custom-model row / combo member still pointing at them. A
+        // retired upstream id (e.g. opencode's longcat-2.5-free, 410
+        // ModelDeprecated) otherwise stays advertised to every client and costs
+        // a wasted fallback hop on each request until someone prunes it by hand.
+        try {
+          const pruneRepo = await import("@/lib/db/repos/pruneRetiredModelsRepo.js");
+          if (typeof pruneRepo.pruneRetiredModels === "function") {
+            const providerAliases = providerAliasSpellings(provider);
+            const pruned = await pruneRepo.pruneRetiredModels({
+              providerAliases,
+              liveModelIds: safeModels.map((m) => m.id),
+              connectionId,
+            });
+            const dropped = [
+              ...pruned.aliases,
+              ...pruned.customModels,
+              ...pruned.combos,
+              ...pruned.syncedModels,
+            ];
+            if (dropped.length > 0) {
+              console.log(
+                `Pruned ${dropped.length} retired reference(s) for ${provider}:`,
+                dropped.join(", ")
+              );
+            }
+          }
+        } catch (pruneErr) {
+          console.log("Failed to prune retired models:", pruneErr?.message);
         }
 
         // Extract & persist the full normalized capability set from the upstream
