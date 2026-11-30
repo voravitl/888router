@@ -118,7 +118,9 @@ describe("tool cap vs preserved input", () => {
     expect(result.localValidationError).toBeUndefined();
     expect(executeMock).toHaveBeenCalledTimes(1);
     const upstreamTools = executeMock.mock.calls[0][0].body.tools;
-    expect(upstreamTools).toHaveLength(128);
+    // opencode declares no tool cap any more (upstream takes 1200+), so all
+    // 156 tools reach the provider instead of being silently truncated.
+    expect(upstreamTools).toHaveLength(156);
   });
 
   it("leaves tools untouched when the request is already under the cap", async () => {

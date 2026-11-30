@@ -76,17 +76,17 @@ describe("OpenCode tool cap configuration & execution", () => {
     });
   });
 
-  it("opencode-go registry defines maxTools: 128", () => {
-    expect(opencodeGoConfig.maxTools).toBe(128);
-    expect(PROVIDERS["opencode-go"]?.maxTools).toBe(128);
+  it("opencode-go declares no tool cap (upstream accepts 1200+ tools)", () => {
+    expect(opencodeGoConfig.maxTools).toBeUndefined();
+    expect(PROVIDERS["opencode-go"]?.maxTools).toBeUndefined();
   });
 
-  it("opencode registry defines maxTools: 128", () => {
-    expect(opencodeConfig.maxTools).toBe(128);
-    expect(PROVIDERS["opencode"]?.maxTools).toBe(128);
+  it("opencode declares no tool cap", () => {
+    expect(opencodeConfig.maxTools).toBeUndefined();
+    expect(PROVIDERS["opencode"]?.maxTools).toBeUndefined();
   });
 
-  it("caps 219 Claude tools down to 128 when routing to opencode-go", async () => {
+  it("passes 219 Claude tools through to opencode-go untouched", async () => {
     const tools = Array.from({ length: 219 }, (_, i) => ({
       name: `tool_${i}`,
       description: `Description ${i}`,
@@ -114,12 +114,13 @@ describe("OpenCode tool cap configuration & execution", () => {
     const callArgs = executeMock.mock.calls[0][0];
     const upstreamBody = callArgs.body;
     expect(upstreamBody.tools).toBeDefined();
-    expect(upstreamBody.tools.length).toBe(128);
-    expect(upstreamBody.tools[0].function.name).toBe("tool_0");
-    expect(upstreamBody.tools[127].function.name).toBe("tool_127");
+    // Live 2026-11-30: opencode-go answers 200 for 129/156/200/300/600/1200
+    // tools, so truncating here was losing 91 tools for nothing.
+    expect(upstreamBody.tools.length).toBe(219);
+    expect(upstreamBody.tools[218].function.name).toBe("tool_218");
   });
 
-  it("caps tools down to 128 for generic openai target format even if provider omitted maxTools", async () => {
+  it("does not invent a 128 cap for an OpenAI-format target that declares none", async () => {
     const tools = Array.from({ length: 150 }, (_, i) => ({
       name: `tool_${i}`,
       description: `Description ${i}`,
@@ -147,10 +148,12 @@ describe("OpenCode tool cap configuration & execution", () => {
     const callArgs = executeMock.mock.calls[0][0];
     const upstreamBody = callArgs.body;
     expect(upstreamBody.tools).toBeDefined();
-    expect(upstreamBody.tools.length).toBe(128);
+    // Blanket 128 silently truncated unrelated providers (live 2026-12-01:
+    // `[TOOLCAP] nousresearch: tools 160 → 128`).
+    expect(upstreamBody.tools.length).toBe(150);
   });
 
-  it("preserves xai custom maxTools of 250 instead of falling back to 128", async () => {
+  it("still honours a provider's declared maxTools (xai 250)", async () => {
     const tools = Array.from({ length: 260 }, (_, i) => ({
       name: `tool_${i}`,
       description: `Description ${i}`,

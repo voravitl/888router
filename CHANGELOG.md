@@ -1,4 +1,13 @@
 <<<<<<< HEAD
+# v0.15.285 (2026-12-01)
+
+## Fix: Remove the Invented 128-Tool Cap (It Was Truncating Providers That Have No Limit)
+- **No blanket tool cap (`open-sse/handlers/chatCore.js`, `open-sse/providers/registry/opencode.js`, `open-sse/providers/registry/opencode-go.js`, `tests/unit/opencode-go-tool-cap.test.js`, `tests/unit/tool-cap-refusal.test.js`)**:
+  - `maxTools` now comes from the provider registry only. The `?? 128` fallback for every `openai` / `openai-responses` target is gone: it was derived from the "OpenAI schema allows at most 128 tools" claim, measured against opencode in v0.15.238, and that limit no longer exists upstream — verified live 2026-11-30, opencode-go answers **200** for 129, 156, 200, 300, 600 and **1200** tools.
+  - It was not cosmetic. Live 2026-12-01: `[TOOLCAP] nousresearch: tools 160 → 128` — an unrelated provider lost 32 tools to a rule that never applied to it.
+  - `xai: 250` is now the only declared cap in the registry, and it is honoured.
+  - A provider that really does enforce a limit still fails visibly: its `400 ... maximum number of items is N` is classified model-scoped in `errorConfig`, so the request names the real problem instead of being silently truncated.
+
 # v0.15.284 (2026-11-30)
 
 ## Fix: a Paid-Model 429 Locked the Whole Account, Killing Free Models (`ocg`)
