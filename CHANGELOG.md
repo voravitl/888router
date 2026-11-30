@@ -1,3 +1,11 @@
+# v0.15.282 (2026-11-30)
+
+## Fix `400 Invalid signature in thinking block` When a Combo Continues on Anthropic
+- **Foreign reasoning no longer carries a fabricated signature (`open-sse/translator/request/openai-to-claude.js`, `open-sse/translator/formats/claude.js`, `tests/translator/claude-thinking-signature-strip.test.js`)**:
+  - Live failure (2026-11-30, opencode → `anthropic/claude-opus-5-5`): `messages.1.content.0: Invalid 'signature' in 'thinking' block`. Cause: `openai-to-claude` stamped `signature: "reasoning"` on `reasoning_content` carried over from a non-Anthropic provider (ollama, opencode-go), and `stripSyntheticClaudeSignatures` only knew the two router constants, so the fake reached Anthropic.
+  - The translator no longer invents a signature, and the strip guard now drops a thinking block that carries **no signature or a known-synthetic one** (`SYNTHETIC_CLAUDE_SIGNATURES` = the two router constants + `"reasoning"`). `redacted_thinking` (which has `data`, no signature) is untouched.
+  - Deliberately **not** a general validity check: an opaque signature this router cannot parse can still be genuine for the target, and the existing passthrough tests pin that behaviour.
+
 # v0.15.281 (2026-11-30)
 
 ## Fix Model Auto-Sync Prune: Only Remove Ids a Connection Actually Lost (0.15.280 regression)
