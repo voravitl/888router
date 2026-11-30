@@ -53,6 +53,8 @@ export default function ProfilePage() {
   const [loading, setLoading] = useState(true);
   const [universalToolsError, setUniversalToolsError] = useState("");
   const [universalToolsSaving, setUniversalToolsSaving] = useState(false);
+  const [modelSyncError, setModelSyncError] = useState("");
+  const [modelSyncSaving, setModelSyncSaving] = useState(false);
   const [thaiSimpleError, setThaiSimpleError] = useState("");
   const [thaiSimpleSaving, setThaiSimpleSaving] = useState(false);
   const [passwords, setPasswords] = useState({ current: "", new: "", confirm: "" });
@@ -293,10 +295,31 @@ export default function ProfilePage() {
     }
   };
 
+  const updateModelAutoSync = async (enabled) => {
+    setModelSyncSaving(true);
+    setModelSyncError("");
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modelAutoSync: { enabled } }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setSettings((prev) => ({ ...prev, ...data }));
+      } else {
+        setModelSyncError(data.error || "Failed to update model auto-sync");
+      }
+    } catch (err) {
+      setModelSyncError("Failed to update model auto-sync");
+    } finally {
+      setModelSyncSaving(false);
+    }
+  };
+
   const handlePasswordChange = async (e) => {
     e.preventDefault();
-    if (passwords.new !== passwords.confirm) {
-      setPassStatus({ type: "error", message: "Passwords do not match" });
+    if (passwords.new !== passwords.confirm) {      setPassStatus({ type: "error", message: "Passwords do not match" });
       return;
     }
 
@@ -1710,6 +1733,55 @@ export default function ProfilePage() {
             </p>
             {universalToolsError && (
               <p className="text-xs sm:text-sm text-red-500 pt-1">{universalToolsError}</p>
+            )}
+          </div>
+        </Card>
+
+        {/* Model Auto-Sync Settings */}
+        <Card>
+          <div className="flex items-center gap-3 mb-4">
+            <div className="p-2 rounded-lg bg-sky-500/10 text-sky-500 shrink-0">
+              <span className="material-symbols-outlined text-[20px]">sync</span>
+            </div>
+            <h3 className="text-base sm:text-lg font-semibold">Model Auto-Sync</h3>
+          </div>
+
+          <div className="flex flex-col gap-4">
+            <div className="flex items-start sm:items-center justify-between gap-4">
+              <div className="flex-1 min-w-0">
+                <p className="font-medium text-sm sm:text-base">Sync provider catalogues every 6 hours</p>
+                <p className="text-xs sm:text-sm text-text-muted">
+                  Re-reads each provider&apos;s live model list so models upstream retired are removed
+                  from aliases, custom models and combos automatically. Runs only when the provider
+                  actually answers — a provider that is down loses nothing.
+                </p>
+              </div>
+              <Toggle
+                checked={settings.modelAutoSync?.enabled === true}
+                onChange={() => updateModelAutoSync(settings.modelAutoSync?.enabled !== true)}
+                disabled={loading || modelSyncSaving}
+              />
+            </div>
+            <p className="text-xs sm:text-sm text-text-muted/70 pt-2 border-t border-border/50">
+              {settings.modelAutoSyncStatus?.lastRunAt ? (
+                <>
+                  Last run:{" "}
+                  <code className="bg-border/30 px-1 rounded">
+                    {new Date(settings.modelAutoSyncStatus.lastRunAt).toLocaleString()}
+                  </code>
+                  {settings.modelAutoSyncStatus.lastResult && (
+                    <span className="ml-2">
+                      synced {settings.modelAutoSyncStatus.lastResult.synced}, failed{" "}
+                      {settings.modelAutoSyncStatus.lastResult.failed}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span>No run yet.</span>
+              )}
+            </p>
+            {modelSyncError && (
+              <p className="text-xs sm:text-sm text-red-500 pt-1">{modelSyncError}</p>
             )}
           </div>
         </Card>

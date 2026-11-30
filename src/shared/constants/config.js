@@ -61,6 +61,13 @@ export const CONSOLE_LOG_CONFIG = {
 // Client-side store TTL: how long fetched data stays fresh before re-fetching
 export const CLIENT_STORE_TTL_MS = 60000;
 
+// Model-catalog auto-sync: re-read each provider's live catalogue so retired
+// ids are pruned (aliases, custom rows, combo members) without a human opening
+// the provider page. Off by default — the toggle lives in settings.
+export const MODEL_SYNC_CONFIG = {
+  tickIntervalMs: 6 * 60 * 60 * 1000, // 6h — upstream catalogues do not drift faster
+};
+
 // Quota auto-ping: keep 5h windows warm by sending a tiny request right after reset.
 export const QUOTA_AUTOPING_CONFIG = {
   tickIntervalMs: 60000,                // scheduler tick

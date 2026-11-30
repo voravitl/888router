@@ -1,3 +1,13 @@
+# v0.15.281 (2026-11-30)
+
+## Fix Model Auto-Sync Prune: Only Remove Ids a Connection Actually Lost (0.15.280 regression)
+- **Prune input is now the reconcile result, not the live catalogue (`src/lib/db/repos/pruneRetiredModelsRepo.js`, `src/app/api/providers/[id]/models/route.js`, `tests/unit/prune-retired-models.test.js`)**:
+  - v0.15.280's prune subtracted the live catalogue from every stored row. That is not evidence a model died: upstream spells ids differently from the stored form — ollama answers `glm-5.3:cloud` for the alias row `ollama/glm-5.3` — so the first routine provider sync deleted **492 healthy aliases** (ollama, openrouter, nousresearch, nvidia, …) plus 27 custom-model rows. Restored from `data-pre-longcat-removal-*.sqlite`; combos were unaffected.
+  - `pruneRetiredModels` now takes `retiredModelIds` — the ids `reconcileSyncedModelsForConnection` just transitioned `active → stale`, i.e. ids this connection previously reported as served and upstream stopped returning. An id with no sync record (a manual alias) can never be pruned.
+- **Model auto-sync scheduler (`src/shared/services/modelSyncScheduler.js`, `src/shared/constants/config.js`, `src/shared/services/initializeApp.js`, `src/app/api/settings/route.js`, `src/app/(dashboard)/dashboard/profile/page.js`, `tests/unit/model-sync-scheduler.test.js`)**:
+  - Opt-in 6-hourly tick (toggle in Settings → Model Auto-Sync, **off by default**) that calls `GET /api/providers/{id}/models` for every active connection — the same endpoint the dashboard uses, so stamp/reconcile/prune has one implementation. It does not fetch on boot (a container restart must not hit every upstream at once); enabling the toggle runs one tick immediately.
+  - Runtime status (last run, synced/failed counts) is exposed on `GET /api/settings` and shown under the toggle.
+
 # v0.15.280 (2026-11-30)
 
 ## Fix Provider Sync: Actually Remove Retired Models (They Stayed Advertised)

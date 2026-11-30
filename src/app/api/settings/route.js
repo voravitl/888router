@@ -25,11 +25,19 @@ export async function GET() {
     
     const enableRequestLogs = process.env.ENABLE_REQUEST_LOGS === "true";
     const enableTranslator = process.env.ENABLE_TRANSLATOR === "true";
+
+    // Model auto-sync runtime status (last run / interval), for the settings UI.
+    let modelAutoSyncStatus = null;
+    try {
+      const { getModelSyncStatus } = await import("@/shared/services/modelSyncScheduler");
+      modelAutoSyncStatus = getModelSyncStatus();
+    } catch { /* scheduler module unavailable — leave null */ }
     
     return NextResponse.json({ 
       ...safeSettings, 
       enableRequestLogs,
       enableTranslator,
+      modelAutoSyncStatus,
       // Effective universal tools mode: resolveUniversalToolsMode is the single
       // source of truth (env set = authoritative; else DB value, default "auto").
       universalToolsMode: resolveUniversalToolsMode(safeSettings.universalToolsMode),
@@ -127,6 +135,19 @@ export async function PATCH(request) {
       }
     }
 
+    // Model auto-sync toggle — validate at the boundary so a stray value cannot
+    // flip the scheduler on by truthiness.
+    if (Object.prototype.hasOwnProperty.call(body, "modelAutoSync")) {
+      const enabled = body?.modelAutoSync?.enabled;
+      if (typeof enabled !== "boolean") {
+        return NextResponse.json(
+          { error: "modelAutoSync.enabled must be a boolean" },
+          { status: 400 }
+        );
+      }
+      body.modelAutoSync = { enabled };
+    }
+
     if (Object.prototype.hasOwnProperty.call(body, "thaiSimpleMode")) {
       const mode = typeof body.thaiSimpleMode === "string" ? body.thaiSimpleMode.trim().toLowerCase() : "";
       if (!Object.values(THAI_SIMPLE_MODES).includes(mode)) {
@@ -181,6 +202,20 @@ export async function PATCH(request) {
       runQuotaAutoPingTick().catch((error) => {
         console.warn("[AutoPing] settings-triggered tick failed:", error.message);
       });
+    }
+
+    // Model auto-sync toggle: start/stop the timer, and run once right away on
+    // opt-in so the user sees the pruning happen instead of waiting 6h.
+    if (Object.prototype.hasOwnProperty.call(body, "modelAutoSync")) {
+      const { configureModelSync, runModelSyncTick } = await import(
+        "@/shared/services/modelSyncScheduler"
+      );
+      await configureModelSync(settings);
+      if (settings?.modelAutoSync?.enabled === true) {
+        runModelSyncTick({ reason: "enabled" }).catch((error) => {
+          console.warn("[ModelSync] settings-triggered tick failed:", error.message);
+        });
+      }
     }
 
     const { password, oidcClientSecret, ...safeSettings } = settings;

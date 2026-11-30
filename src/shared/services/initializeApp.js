@@ -95,6 +95,13 @@ export async function initializeApp() {
         .then(({ startQuotaAutoPing }) => startQuotaAutoPing())
         .catch((e) => console.log("[AutoPing] scheduler start failed:", e.message));
     }
+
+    // Model-catalog auto-sync (opt-in): needs no boot fetch, just the timer.
+    if (settings?.modelAutoSync?.enabled === true) {
+      import("@/shared/services/modelSyncScheduler")
+        .then(({ startModelSync }) => startModelSync())
+        .catch((e) => console.log("[ModelSync] scheduler start failed:", e.message));
+    }
   } catch (error) {
     console.error("[InitApp] Error:", error);
   }
