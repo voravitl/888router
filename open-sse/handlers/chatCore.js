@@ -471,6 +471,15 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Covers both passthrough (source shape) and translated (target shape) flows
   const finalFormat = passthrough ? sourceFormat : targetFormat;
 
+  // Anthropic rejects a thinking block it cannot verify ("Invalid `signature` in
+  // `thinking` block") no matter which client shape produced it. The passthrough
+  // branch above only covers a Claude-Code client on a native provider; a plain
+  // /v1/messages caller, or a request translated from OpenAI, reached dispatch
+  // with the fabricated signature still in place (live 2026-11-30).
+  if (finalFormat === FORMATS.CLAUDE) {
+    stripSyntheticClaudeSignatures(translatedBody);
+  }
+
   // TTS models don't support tool messages/function calling
   if (!preserveNativeClaudeRequest && getModelType(alias, model) === "tts" && translatedBody.messages) {
     if (preserveRequestInput && (translatedBody.tools?.length || translatedBody.messages.some(msg => msg.role === "tool"))) {
