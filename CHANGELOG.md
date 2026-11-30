@@ -1,3 +1,12 @@
+# v0.15.280 (2026-11-30)
+
+## Fix Provider Sync: Actually Remove Retired Models (They Stayed Advertised)
+- **Retired-model pruning (`src/lib/db/repos/pruneRetiredModelsRepo.js`, `src/app/api/providers/[id]/models/route.js`, `src/lib/db/index.js`, `tests/unit/prune-retired-models.test.js`)**:
+  - A successful live sync used to only mark the ids upstream stopped serving as `status: "stale"` in `syncedModels` — the rows that actually advertise a model (the `modelAliases` row, the `customModels` row, and every combo member) were left untouched. Result: `oc/longcat-2.5-free` kept being offered to every client and kept answering `410 ModelDeprecated` from combo `9-free` for days after upstream retired it, costing a wasted fallback hop per request until it was pruned by hand.
+  - `pruneRetiredModels` now runs right after `reconcileSyncedModelsForConnection` on the same non-empty live response and deletes, scoped to this provider's alias spellings: the alias rows pointing at a retired id, the `customModels` rows for it, that member from every combo, and the `syncedModels` ghost row for the synced connection only.
+  - Guards: never runs on an empty catalogue (a static fallback must not delete anything), a combo is never emptied (a combo whose every member is retired is left for the runtime to skip), and another connection on the same provider keeps its own rows.
+- **No manual cleanup needed afterwards** — the same sync that says "these are the ids that exist" now removes what no longer does.
+
 # v0.15.279 (2026-11-30)
 
 ## Fix `zcode` (Claude Code with many MCP tools) Failing on opencode-go, and `auto/*` Advertising Never-Synced Models
