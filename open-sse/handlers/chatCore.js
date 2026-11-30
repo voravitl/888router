@@ -454,9 +454,13 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Claude Code / agent clients often send 200+ MCP tools and get 400 invalid-argument.
   const maxTools = PROVIDERS[provider]?.maxTools ?? (targetFormat === "openai" || targetFormat === "openai-responses" ? 128 : undefined);
   if (!preserveNativeClaudeRequest && maxTools && Array.isArray(translatedBody.tools)) {
-    if (preserveRequestInput && translatedBody.tools.length > maxTools) {
-      return localValidationResult(`Provider ${provider} accepts at most ${maxTools} tools; the ${translatedBody.tools.length} supplied tools were not truncated.`, "unsupported_request");
-    }
+    // Cap, never refuse. We only reach here for a request that is being
+    // TRANSLATED to another format (a same-format native request is gated out
+    // above by preserveNativeClaudeRequest), so the upstream's hard limit is
+    // unavoidable: refusing made every >128-tool agent request (zcode, Claude
+    // Code with many MCP servers) fail outright on opencode/opencode-go, which
+    // killed combo 9-ocg-free even when quota was available. The warn below
+    // keeps the loss visible instead of silent.
     const { cappedFrom, cappedTo } = capTools(translatedBody, maxTools);
     if (cappedFrom > cappedTo) {
       log?.warn?.("TOOLCAP", `${provider}: tools ${cappedFrom} → ${cappedTo} (max ${maxTools})`);

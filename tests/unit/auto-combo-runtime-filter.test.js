@@ -119,6 +119,42 @@ describe("auto/* runtime active-provider filtering, dynamic bleed guard, and Ope
     expect(models).not.toContain(`opencode/${staleTag}`);
   });
 
+  it("getComboModels excludes dynamic-only models with no sync record on an active connection", async () => {
+    // A stale modelCapabilities row (never synced by this connection) used to
+    // survive the runtime filter and reach the wire — upstream answered
+    // "Model is unavailable" (live: opencode/space-bunny-free, fledge-alpha-free).
+    const ghostTag = "never-synced-free-model";
+    registerDynamicCapabilitiesScoped("opencode", ghostTag, {
+      contextWindow: 1000000,
+      reasoning: true,
+    });
+    mocks.getProviderConnections.mockResolvedValue([
+      { id: "conn-oc", provider: "opencode", isActive: true, apiKey: "sk-oc" },
+    ]);
+    mocks.getSyncedModelsMap.mockResolvedValue({
+      "conn-oc:beam-free": { status: "active", lastSyncedAt: "2026-11-27T00:00:00Z" },
+    });
+
+    const models = await getComboModels("auto/best-free-1m");
+    expect(models).not.toContain(`opencode/${ghostTag}`);
+    expect(models).toContain("opencode/beam-free");
+  });
+
+  it("keeps dynamic-only members when the connection has synced nothing yet (cold cache)", async () => {
+    const coldTag = "cold-cache-free-model";
+    registerDynamicCapabilitiesScoped("opencode", coldTag, {
+      contextWindow: 1000000,
+      reasoning: true,
+    });
+    mocks.getProviderConnections.mockResolvedValue([
+      { id: "conn-oc", provider: "opencode", isActive: true, apiKey: "sk-oc" },
+    ]);
+    mocks.getSyncedModelsMap.mockResolvedValue({});
+
+    const models = await getComboModels("auto/best-free-1m");
+    expect(models).toContain(`opencode/${coldTag}`);
+  });
+
   it("opencode registry drops retired ids (longcat-2.5-free, inkling-2-small-free, tidepool-alpha-free) and includes live seaglass-alpha-free", () => {
     const ids = opencodeRegistry.models.map((m) => m.id);
     expect(ids).not.toContain("longcat-2.5-free");
