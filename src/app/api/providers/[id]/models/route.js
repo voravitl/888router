@@ -137,40 +137,45 @@ export async function buildModelsResponse({ provider, connectionId, models, warn
       // Never run on an empty list or static-fallback response — that must
       // not stamp, reconcile, or overwrite synced capabilities.
       if (shouldReconcile) {
+        let staleKeys = {};
         try {
           const repo = await import("@/lib/db/repos/syncedModelsRepo.js");
           if (typeof repo.reconcileSyncedModelsForConnection === "function") {
-            await repo.reconcileSyncedModelsForConnection(connectionId, safeModels.map((m) => m.id));
+            staleKeys = (await repo.reconcileSyncedModelsForConnection(connectionId, safeModels.map((m) => m.id))) || {};
           }
         } catch (reconcileErr) {
           console.log("Failed to reconcile synced models:", reconcileErr?.message);
         }
 
-        // ...and then actually REMOVE those ghost rows, together with every
-        // alias / custom-model row / combo member still pointing at them. A
-        // retired upstream id (e.g. opencode's longcat-2.5-free, 410
-        // ModelDeprecated) otherwise stays advertised to every client and costs
-        // a wasted fallback hop on each request until someone prunes it by hand.
+        // ...and then remove the rows that still advertise those transitions.
+        // The input is ONLY the ids that reconcile just marked stale — i.e.
+        // ids this connection previously served and upstream stopped listing.
+        // Comparing against the whole live list instead is unsafe: catalogues
+        // spell ids differently from the stored form (ollama answers
+        // `glm-5.3:cloud` for `ollama/glm-5.3`) and that comparison deleted 492
+        // healthy aliases in v0.15.280.
         try {
-          const pruneRepo = await import("@/lib/db/repos/pruneRetiredModelsRepo.js");
-          if (typeof pruneRepo.pruneRetiredModels === "function") {
-            const providerAliases = providerAliasSpellings(provider);
-            const pruned = await pruneRepo.pruneRetiredModels({
-              providerAliases,
-              liveModelIds: safeModels.map((m) => m.id),
-              connectionId,
-            });
-            const dropped = [
-              ...pruned.aliases,
-              ...pruned.customModels,
-              ...pruned.combos,
-              ...pruned.syncedModels,
-            ];
-            if (dropped.length > 0) {
-              console.log(
-                `Pruned ${dropped.length} retired reference(s) for ${provider}:`,
-                dropped.join(", ")
-              );
+          const staleIds = Object.keys(staleKeys).map((key) => key.slice(key.indexOf(":") + 1));
+          if (staleIds.length > 0) {
+            const pruneRepo = await import("@/lib/db/repos/pruneRetiredModelsRepo.js");
+            if (typeof pruneRepo.pruneRetiredModels === "function") {
+              const pruned = await pruneRepo.pruneRetiredModels({
+                providerAliases: providerAliasSpellings(provider),
+                retiredModelIds: staleIds,
+                connectionId,
+              });
+              const dropped = [
+                ...pruned.aliases,
+                ...pruned.customModels,
+                ...pruned.combos,
+                ...pruned.syncedModels,
+              ];
+              if (dropped.length > 0) {
+                console.log(
+                  `Pruned ${dropped.length} retired reference(s) for ${provider}:`,
+                  dropped.join(", ")
+                );
+              }
             }
           }
         } catch (pruneErr) {
