@@ -205,6 +205,22 @@ function hasForeignServerToolUseId(block) {
     && !CLAUDE_SERVER_TOOL_USE_ID.test(String(block.id ?? ""));
 }
 
+// Signature literals the router itself invents when carrying reasoning across a
+// non-Anthropic provider. Anthropic rejects any of them with
+// `400 ... Invalid 'signature' in 'thinking' block`, so they are dropped before
+// dispatch. `"reasoning"` was stamped by openai-to-claude and reached upstream
+// live on 2026-11-30 (ollama history → anthropic/claude-opus-5-5).
+//
+// Deliberately a known-bad list, not a validity check: an opaque signature this
+// router cannot parse may still be genuine for the target (the existing
+// passthrough tests pin that), and dropping it would also risk Anthropic's
+// "expected thinking block" error on a continued turn.
+const SYNTHETIC_CLAUDE_SIGNATURES = new Set([
+  DEFAULT_THINKING_CLAUDE_SIGNATURE,
+  DEFAULT_THINKING_GEMINI_SIGNATURE,
+  "reasoning",
+]);
+
 // Strip synthetic signatures injected by the router during prior combo turns (e.g. with DeepSeek/OpenAI)
 // and foreign server tool uses that Anthropic rejects with 400.
 export function stripSyntheticClaudeSignatures(body) {
@@ -215,8 +231,16 @@ export function stripSyntheticClaudeSignatures(body) {
     if (msg.role !== ROLE.ASSISTANT || !Array.isArray(msg.content)) continue;
     const kept = [];
     for (const block of msg.content) {
-      if (block?.type === CLAUDE_BLOCK.THINKING || block?.type === CLAUDE_BLOCK.REDACTED_THINKING) {
-        if (block.signature === DEFAULT_THINKING_CLAUDE_SIGNATURE || block.signature === DEFAULT_THINKING_GEMINI_SIGNATURE) {
+      if (block?.type === CLAUDE_BLOCK.THINKING) {
+        // A thinking block Anthropic cannot verify is rejected either way:
+        // a known-bad literal gives "Invalid `signature`", a missing one is
+        // equally unusable. Both are dropped.
+        if (!block.signature || SYNTHETIC_CLAUDE_SIGNATURES.has(block.signature)) {
+          continue;
+        }
+      } else if (block?.type === CLAUDE_BLOCK.REDACTED_THINKING) {
+        // Redacted blocks carry `data`; a missing signature is normal there.
+        if (SYNTHETIC_CLAUDE_SIGNATURES.has(block.signature)) {
           continue;
         }
       }

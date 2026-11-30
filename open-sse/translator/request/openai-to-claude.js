@@ -298,7 +298,11 @@ function getContentBlocksFromMessage(msg, toolNameMap = new Map()) {
       typeof text === "string" ? text.replace(/^(?:\s*<think>\s*<\/think>)+/i, "") : text;
 
     if (msg.reasoning_content && typeof msg.reasoning_content === "string" && msg.reasoning_content.trim()) {
-      blocks.push({ type: CLAUDE_BLOCK.THINKING, thinking: msg.reasoning_content, signature: "reasoning" });
+      // No signature: a placeholder literal (`"reasoning"`) is rejected by
+      // Anthropic with 400 "Invalid `signature` in `thinking` block". The block
+      // is only kept for OpenAI clients that read it back; Anthropic targets
+      // drop it in stripSyntheticClaudeSignatures (no signature = unverifiable).
+      blocks.push({ type: CLAUDE_BLOCK.THINKING, thinking: msg.reasoning_content });
     }
     if (msg.redacted_thinking && typeof msg.redacted_thinking === "string") {
       blocks.push({ type: CLAUDE_BLOCK.REDACTED_THINKING, data: msg.redacted_thinking });
