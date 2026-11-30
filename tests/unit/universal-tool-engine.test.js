@@ -525,4 +525,18 @@ describe("resolveUniversalToolsMode precedence", () => {
     const ids2 = [...(await run()).matchAll(/"id":"(call_[^"]+)"/g)].map((m) => m[1]);
     expect(ids2.some((id) => ids.includes(id))).toBe(false);
   });
+
+  it("parses DSML invokes at stream end when the <…tool_calls> wrapper is never closed", async () => {
+    const NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
+    const text = `<${NS}tool_calls><${NS}invoke name="shell"><${NS}parameter name="command" string="true">ls</${NS}parameter></${NS}invoke>`;
+    const shim = createStreamToolShimTransformStream([{ name: "shell" }], "openai");
+    const writer = shim.writable.getWriter();
+    const readPromise = new Response(shim.readable).text();
+    await writer.write(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`));
+    await writer.close();
+    const out = await readPromise;
+    expect(out).toContain('"name":"shell"');
+    expect(out).toContain('"finish_reason":"tool_calls"');
+    expect(out).not.toContain("DSML");
+  });
 });

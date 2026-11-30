@@ -230,27 +230,7 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
               emitTextChunk(unclosedState.cleanText, json, clientFormat, controller);
             }
 
-            // For Claude format: close any open block before emitting tool_use blocks
-            if (clientFormat === "claude" && !textBlockClosed) {
-              if (openBlockIndex >= 0) {
-                // Close the currently open upstream block — but skip if its
-                // start was dropped (empty text block): emitting an orphan stop
-                // breaks Claude Code's block state machine and stalls it.
-                if (!droppedBlockIndices.has(openBlockIndex)) {
-                  const closeBlock = `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: openBlockIndex })}\n\n`;
-                  controller.enqueue(new TextEncoder().encode(closeBlock));
-                } else {
-                  droppedBlockIndices.delete(openBlockIndex);
-                }
-                openBlockIndex = -1;
-              } else if (nextBlockIndex === 0) {
-                // No upstream blocks seen — legacy: assume block 0 exists
-                const closeTextBlock = `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`;
-                controller.enqueue(new TextEncoder().encode(closeTextBlock));
-                nextBlockIndex = 1;
-              }
-              textBlockClosed = true;
-            }
+            closeTextBlockForClaude(controller);
 
             const totalCalls = parsed.toolCalls.length;
             for (let i = 0; i < totalCalls; i++) {
@@ -344,6 +324,30 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
       } else {
         pendingEventName = "";
       }
+    }
+  }
+
+  // For Claude format: close any open block before emitting tool_use blocks
+  function closeTextBlockForClaude(controller) {
+    if (clientFormat === "claude" && !textBlockClosed) {
+      if (openBlockIndex >= 0) {
+        // Close the currently open upstream block — but skip if its
+        // start was dropped (empty text block): emitting an orphan stop
+        // breaks Claude Code's block state machine and stalls it.
+        if (!droppedBlockIndices.has(openBlockIndex)) {
+          const closeBlock = `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: openBlockIndex })}\n\n`;
+          controller.enqueue(new TextEncoder().encode(closeBlock));
+        } else {
+          droppedBlockIndices.delete(openBlockIndex);
+        }
+        openBlockIndex = -1;
+      } else if (nextBlockIndex === 0) {
+        // No upstream blocks seen — legacy: assume block 0 exists
+        const closeTextBlock = `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`;
+        controller.enqueue(new TextEncoder().encode(closeTextBlock));
+        nextBlockIndex = 1;
+      }
+      textBlockClosed = true;
     }
   }
 
@@ -473,6 +477,21 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
       if (sseLineBuffer.trim().length > 0) {
         processLine(sseLineBuffer, controller);
         sseLineBuffer = "";
+      }
+
+      // Stream ended inside a tool tag (e.g. DSML invokes closed but the <…tool_calls> wrapper never was):
+      // parse what we have rather than dropping the calls as raw text.
+      if (inToolTag && textBuffer) {
+        const parsed = parseUniversalToolCalls(textBuffer, declaredNames);
+        if (parsed.hasToolCalls) {
+          if (parsed.text && parsed.text.trim()) emitTextChunk(parsed.text, null, clientFormat, controller);
+          closeTextBlockForClaude(controller);
+          for (const tc of parsed.toolCalls) {
+            emitToolCallChunk(tc, toolCallCounter++, clientFormat, controller);
+            hasEmittedToolCalls = true;
+          }
+          textBuffer = "";
+        }
       }
 
       // Emit any remaining text in textBuffer

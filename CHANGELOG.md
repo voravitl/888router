@@ -10,7 +10,7 @@
   - Two regression tests: native invoke with a mixed string/number parameter, and prose-plus-invoke with an undeclared tool dropped. Both fail on the pre-fix parser (verified by reverting it).
 - **Parsed tool calls get unique ids, and a streamed DSML block is parsed whole (`universalToolParser.js`, `streamToolShim.js`)**:
   - Text-parsed calls used the request-side deterministic id `call_msg0_tc0_<name>`, restarted for every parse round. Live 2026-12-01: one DSML block with two `shell` invokes was parsed in two rounds, both got `call_msg0_tc0_shell`, and opencode failed the turn with `Duplicate tool input start: call_msg0_tc0_shell`. Ids are now `call_<random16>_<name>`.
-  - The stream shim parsed as soon as any `</｜｜DSML｜｜…>` closer appeared, i.e. at the first `</…parameter>`, before the invoke was complete: no call was found and the tags leaked as text. It now waits for `</…invoke>`, or for `</…tool_calls>` / `</tool_call>` when the block has that wrapper.
+  - The stream shim parsed as soon as any `</｜｜DSML｜｜…>` closer appeared, i.e. at the first `</…parameter>`, before the invoke was complete: no call was found and the tags leaked as text. It now waits for `</…invoke>`, or for `</…tool_calls>` / `</tool_call>` when the block has that wrapper. If the stream ends with the invokes closed but the wrapper still open, the buffer is parsed at flush instead of being emitted as raw DSML text.
 
 # v0.15.285 (2026-12-01)
 
