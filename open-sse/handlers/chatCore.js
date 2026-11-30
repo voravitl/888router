@@ -450,17 +450,22 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     }
   }
 
-  // Cap tools for providers with hard upstream limits (e.g. xAI max 250, OpenCode / OpenAI max 128).
-  // Claude Code / agent clients often send 200+ MCP tools and get 400 invalid-argument.
-  const maxTools = PROVIDERS[provider]?.maxTools ?? (targetFormat === "openai" || targetFormat === "openai-responses" ? 128 : undefined);
+  // Cap tools only for providers that DECLARE a hard upstream limit (xAI: 250).
+  // There is deliberately no blanket default: the "OpenAI schema allows at most
+  // 128 tools" rule that shipped in v0.15.238 was measured against opencode, and
+  // both opencode endpoints now accept far more (verified 2026-11-30: 129, 156,
+  // 200, 300, 600 and 1200 tools all answer 200). Applying it to every
+  // OpenAI-format target silently truncated unrelated providers — live
+  // 2026-12-01: `[TOOLCAP] nousresearch: tools 160 → 128`.
+  // A provider that DOES enforce a limit still gets its 400 classified as a
+  // model-scoped error (errorConfig "maximum number of items is"), so the
+  // failure is visible instead of silent.
+  const maxTools = PROVIDERS[provider]?.maxTools;
   if (!preserveNativeClaudeRequest && maxTools && Array.isArray(translatedBody.tools)) {
-    // Cap, never refuse. We only reach here for a request that is being
-    // TRANSLATED to another format (a same-format native request is gated out
-    // above by preserveNativeClaudeRequest), so the upstream's hard limit is
-    // unavoidable: refusing made every >128-tool agent request (zcode, Claude
-    // Code with many MCP servers) fail outright on opencode/opencode-go, which
-    // killed combo 9-ocg-free even when quota was available. The warn below
-    // keeps the loss visible instead of silent.
+    // Cap, never refuse: refusing made every over-limit agent request (zcode,
+    // Claude Code with many MCP servers) fail outright instead of reaching a
+    // provider that would have accepted it. The TOOLCAP warn keeps the loss
+    // visible.
     const { cappedFrom, cappedTo } = capTools(translatedBody, maxTools);
     if (cappedFrom > cappedTo) {
       log?.warn?.("TOOLCAP", `${provider}: tools ${cappedFrom} → ${cappedTo} (max ${maxTools})`);
