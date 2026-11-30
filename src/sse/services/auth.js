@@ -879,8 +879,16 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   // pool branch at line 764. Locking modelLock___all here takes every sibling
   // free model on a saved BYOK key offline for 30m and forces traffic onto the
   // anonymous Public pool.
+  //
+  // opencode-go is the same story with a different split: its `-free` ids draw
+  // on the ROLLING window while the paid ids draw on MONTHLY. Live 2026-11-30,
+  // a paid model hitting the monthly wall locked the account, and
+  // `ocg/hy4-flash-free` then answered "all 1 accounts locked" for ~28 minutes
+  // without ever reaching upstream — a direct call with the same key answered
+  // 200 (rolling was at 0%). A quota 429 there is therefore never account-wide.
   const isPerModelQuota429 = status === 429 && Boolean(model) && (
-    resolvedProvider === "opencode" || /FreeUsageLimitError/i.test(errorText || "")
+    resolvedProvider === "opencode" || resolvedProvider === "opencode-go" ||
+    /FreeUsageLimitError/i.test(errorText || "")
   );
   const isAccountLevel = status === 402 || status === 403 ||
     (status === 429 && !isPerModelQuota429 && /quota|limit|credit|balance|allowance|capacity/i.test(errorText || ""));
