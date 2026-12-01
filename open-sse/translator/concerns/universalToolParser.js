@@ -64,8 +64,9 @@ function parseDsmlInvokes(text, declaredToolNames) {
 function closeTagTerminatedJson(raw) {
   // Only a parameter-style closer on its own line (`\n</rfl:parameter>`): an inline `</b>` or `</T>`
   // can be real command text, and stripping it would drop the end of what the model wrote.
-  const m = raw.trimEnd().match(/^([\s\S]*?)\n[ \t]*<\/(?:[\w.-]+:[\w.-]+|[\w.-]*parameter)>$/i);
-  if (!m) return null;
+  const m = raw.trimEnd().match(/^([\s\S]*?)\n[ \t]*<\/((?:[\w.-]+:[\w.-]+|[\w.-]*parameter))>$/i);
+  // A matching opener in the body means the closer is real content (e.g. XML written by a heredoc).
+  if (!m || m[1].includes(`<${m[2]}`)) return null;
   let out = "";
   let inStr = false;
   let esc = false;

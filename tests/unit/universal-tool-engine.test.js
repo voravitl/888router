@@ -560,7 +560,7 @@ describe("resolveUniversalToolsMode precedence", () => {
     const cut = await stream(`<tool_call>{"name":"shell","arguments":{"command":"rm -rf /`);
     expect(cut).not.toContain('"tool_calls"');
     // a closer that may be real command text (inline, or not parameter-like) is never stripped
-    for (const body of ['{"name":"shell","arguments":{"command":"cat a; echo </b>', '{"name":"shell","arguments":{"command":["ls","-la</p>', '{"name":"shell","arguments":{"command":"x\\n</T>']) {
+    for (const body of ['{"name":"shell","arguments":{"command":"cat a; echo </b>', '{"name":"shell","arguments":{"command":["ls","-la</p>', '{"name":"shell","arguments":{"command":"x\\n</T>', '{"name":"shell","arguments":{"command":"cat > a.xml <<EOF\n<a:b>\n</a:b>']) {
       expect(parseUniversalToolCalls(`<tool_call>${body}</tool_call>`, new Set(["shell"])).toolCalls).toHaveLength(0);
     }
   });
