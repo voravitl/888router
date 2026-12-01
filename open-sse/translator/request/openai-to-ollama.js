@@ -94,8 +94,8 @@ function normalizeMessages(messages) {
   for (const msg of messages) {
     // Handle tool result messages (OpenAI format -> Ollama format)
     if (msg.role === ROLE.TOOL) {
-      const toolResult = normalizeContent(msg.content);
-      if (!toolResult) continue;
+      // An empty result (silent command) still answers its call; dropping it orphans the tool_call.
+      const toolResult = normalizeContent(msg.content) || "(no output)";
 
       // Get tool_name from map or use msg.name as fallback
       const toolName = toolCallMap.get(msg.tool_call_id) || msg.name || "unknown_tool";
@@ -113,10 +113,10 @@ function normalizeMessages(messages) {
       const content = normalizeContent(msg.content) || "";
       
       // Convert OpenAI tool_calls format to Ollama format
-      const ollamaToolCalls = msg.tool_calls.map(tc => ({
+      const ollamaToolCalls = msg.tool_calls.map((tc, i) => ({
         type: OPENAI_BLOCK.FUNCTION,
         function: {
-          index: tc.index || 0,
+          index: tc.index ?? i,
           name: tc.function?.name || "",
           arguments: typeof tc.function?.arguments === "string" 
             ? safeParseJSON(tc.function.arguments || "{}", {})
