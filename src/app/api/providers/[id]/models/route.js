@@ -105,7 +105,7 @@ function providerAliasSpellings(providerId) {
 
 // Enrich models with lastSyncedAt / firstSeenAt from the syncedModels kv.
 // Only stamps when models.length > 0 (empty list is a static-fallback signal).
-export async function buildModelsResponse({ provider, connectionId, models, warning, reconcile = true }) {
+export async function buildModelsResponse({ provider, connectionId, models, warning, reconcile = true, comboIssues }) {
   // Fold every upstream spelling (modalities.input, limit, input_modalities,
   // supportsImages, ...) into one canonical shape. Done here for ALL providers
   // so every sync path stores and returns the same capability fields.
@@ -220,7 +220,70 @@ export async function buildModelsResponse({ provider, connectionId, models, warn
     models: enrichedModels,
   };
   if (warning !== undefined) payload.warning = warning;
+  if (comboIssues !== undefined) payload.comboIssues = comboIssues;
   return NextResponse.json(payload);
+}
+
+// Zen and Go are the two OpenCode catalogues; each is the other's fallback
+// spelling (`hy4-flash-free` ⇄ `hy4-flash`). Map a synced provider onto the
+// catalogue that can offer a replacement.
+const OTHER_OPENCODE_CATALOG = {
+  opencode: { providers: ["opencode-go"], prefix: "ocg" },
+  "opencode-zen": { providers: ["opencode-go"], prefix: "ocg" },
+  "opencode-go": { providers: ["opencode", "opencode-zen"], prefix: "oc" },
+};
+
+// Read the opposite catalogue's last-synced ids. Read-only: a stale ghost is
+// not "served" and must not become a suggestion.
+async function otherOpencodeCatalogIds(provider) {
+  const other = OTHER_OPENCODE_CATALOG[provider];
+  if (!other) return {};
+  try {
+    const { getProviderConnections } = await import("@/lib/localDb");
+    const { getSyncedModelsMap } = await import("@/lib/db");
+    const connections = (await getProviderConnections()) || [];
+    const ids = new Set();
+    const synced = (await getSyncedModelsMap()) || {};
+    for (const conn of connections) {
+      if (!other.providers.includes(conn?.provider)) continue;
+      const prefix = `${conn.id}:`;
+      for (const [key, entry] of Object.entries(synced)) {
+        if (!key.startsWith(prefix) || entry?.status === "stale") continue;
+        ids.add(key.slice(prefix.length));
+      }
+    }
+    if (ids.size === 0) return {};
+    return { [other.prefix]: [...ids] };
+  } catch (error) {
+    console.log("Failed to read the other OpenCode catalogue:", error?.message);
+    return {};
+  }
+}
+
+// Only a non-empty live list is evidence the catalogue answered; an empty one
+// must not raise alarms from combos the static seed cannot confirm. `liveIds`
+// must be the RAW upstream ids: the Zen branch filters the listing down to
+// free models for the dashboard, but a combo may legitimately reference a paid
+// id the upstream still serves.
+async function findComboIssuesForProvider(provider, liveIds) {
+  if (provider !== "opencode" && provider !== "opencode-go") return undefined;
+  const ids = (liveIds || []).filter(Boolean);
+  if (ids.length === 0) return undefined;
+  try {
+    const [{ findComboIssues }, otherCatalogIds] = await Promise.all([
+      import("@/lib/db/repos/comboIssuesRepo.js"),
+      otherOpencodeCatalogIds(provider),
+    ]);
+    return await findComboIssues({
+      provider,
+      providerAliases: providerAliasSpellings(provider),
+      liveIds: ids,
+      otherCatalogIds,
+    });
+  } catch (error) {
+    console.log("Failed to compute combo issues:", error?.message);
+    return undefined;
+  }
 }
 
 const createOpenAIModelsConfig = (url) => ({
@@ -714,7 +777,11 @@ export async function GET(request, { params }) {
         const response = await fetch(url, { headers });
         if (response.ok) {
           const data = await response.json();
-          let models = parseOpenAIStyleModels(data);
+          const upstreamModels = parseOpenAIStyleModels(data);
+          // The dashboard only advertises the free tier, but the live
+          // catalogue is what decides whether a combo member can be served.
+          const liveIds = upstreamModels.map((m) => m?.id).filter(Boolean);
+          let models = upstreamModels;
           // Keep only free models for OpenCode / OpenCode Zen
           models = models.filter((m) => m.id.endsWith("-free") || m.id === "big-pickle");
           if (models.length > 0) {
@@ -734,6 +801,7 @@ export async function GET(request, { params }) {
               provider: connection.provider,
               connectionId: connection.id,
               models,
+              comboIssues: await findComboIssuesForProvider(connection.provider, liveIds),
             });
           }
         } else {
@@ -1155,6 +1223,14 @@ export async function GET(request, { params }) {
       reconcile: !usedStaticFallback, // empty upstream → static seed, not a live list
       models,
       warning: discoveryWarning,
+      ...(usedStaticFallback
+        ? {}
+        : {
+            comboIssues: await findComboIssuesForProvider(
+              connection.provider,
+              models.map((m) => (typeof m === "string" ? m : m?.id))
+            ),
+          }),
     });
   } catch (error) {
     console.log("Error fetching provider models:", error);

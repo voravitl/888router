@@ -96,8 +96,9 @@ export async function initializeApp() {
         .catch((e) => console.log("[AutoPing] scheduler start failed:", e.message));
     }
 
-    // Model-catalog auto-sync (opt-in): needs no boot fetch, just the timer.
-    if (settings?.modelAutoSync?.enabled === true) {
+    // Model-catalog auto-sync (default on): needs no boot fetch, just the timer.
+    // Only an explicit `modelAutoSync.enabled === false` keeps it off.
+    if (isModelAutoSyncEnabled(settings)) {
       import("@/shared/services/modelSyncScheduler")
         .then(({ startModelSync }) => startModelSync())
         .catch((e) => console.log("[ModelSync] scheduler start failed:", e.message));
@@ -110,6 +111,11 @@ export async function initializeApp() {
 function hasQuotaAutoPingEnabled(settings) {
   return [settings?.claudeAutoPing, settings?.codexAutoPing]
     .some((config) => Object.values(config?.connections || {}).some(Boolean));
+}
+
+// Absent `modelAutoSync` means on; only an explicit false disables it.
+export function isModelAutoSyncEnabled(settings) {
+  return settings?.modelAutoSync?.enabled !== false;
 }
 
 async function autoStartMitm(initialSettings) {
