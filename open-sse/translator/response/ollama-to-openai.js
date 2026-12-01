@@ -72,7 +72,7 @@ export function ollamaToOpenAIResponse(chunk, state) {
   // Convert Ollama tool_calls to OpenAI format
   if (toolCalls) {
     state.hadToolCalls = true;
-    delta.tool_calls = convertToolCalls(toolCalls);
+    delta.tool_calls = convertToolCalls(toolCalls, state);
   }
 
   return buildChunk({ id, created, model }, delta, null);
@@ -88,18 +88,23 @@ function extractUsage(ollamaChunk) {
 /**
  * Convert tool_calls from Ollama format to OpenAI format
  */
-function convertToolCalls(toolCalls) {
-  return toolCalls.map((tc, i) => ({
-    index: tc.function?.index ?? i,
-    id: tc.id || fallbackToolCallId(i),
-    type: OPENAI_BLOCK.FUNCTION,
-    function: {
-      name: tc.function?.name || "",
-      arguments: typeof tc.function?.arguments === "string"
-        ? tc.function.arguments
-        : JSON.stringify(tc.function?.arguments || {})
-    }
-  }));
+// Ollama sends each streamed call in its own chunk with a per-chunk index (0), so number them
+// per stream: equal index/id across chunks makes OpenAI clients merge two calls into one.
+function convertToolCalls(toolCalls, state) {
+  return toolCalls.map((tc, i) => {
+    const index = state ? (state.ollamaToolIndex = (state.ollamaToolIndex ?? -1) + 1) : i;
+    return {
+      index,
+      id: tc.id || fallbackToolCallId(index),
+      type: OPENAI_BLOCK.FUNCTION,
+      function: {
+        name: tc.function?.name || "",
+        arguments: typeof tc.function?.arguments === "string"
+          ? tc.function.arguments
+          : JSON.stringify(tc.function?.arguments || {})
+      }
+    };
+  });
 }
 
 /**

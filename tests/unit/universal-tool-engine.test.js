@@ -19,9 +19,9 @@ describe("Universal Tool Call & MCP Engine", () => {
     const nativeRes = shouldInjectUniversalToolPrompt(body, { model: "claude-3-5-sonnet", provider: "anthropic", capabilities: { tools: true } });
     expect(nativeRes).toBe(false);
 
-    // Ollama / open model should inject
-    const openRes = shouldInjectUniversalToolPrompt(body, { model: "qwen2.5", provider: "ollama", capabilities: { tools: true } });
-    expect(openRes).toBe(true);
+    // Ollama with native tools must NOT go through the text shim (it garbles tool calls)
+    const openRes = shouldInjectUniversalToolPrompt(body, { model: "deepseek-v4.1-flash:1017", provider: "ollama", capabilities: { tools: true } });
+    expect(openRes).toBe(false);
 
     // Model with explicit capabilities.tools === false should inject
     const noToolRes = shouldInjectUniversalToolPrompt(body, { model: "custom-model", provider: "custom", capabilities: { tools: false } });

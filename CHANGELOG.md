@@ -1,3 +1,12 @@
+# v0.15.288 (2026-12-01)
+
+## Fix: Ollama Models Were Forced Through the Text Tool Shim Even Though They Support Native Tools
+- **`ollama` is no longer denylisted as a provider (`open-sse/translator/concerns/universalToolPrompt.js`, `tests/unit/universal-tool-engine.test.js`)**:
+  - `NON_TOOL_PROVIDERS = ["ollama"]` (added 2026-07-30 with no evidence) made every ollama request rewrite `tools` into an XML prompt and parse the reply back out of text. With `deepseek-v4.1-flash` this broke constantly in opencode: unclosed `<tool_call>`, broken JSON quoting, and invented closers like `</｜DSML｜ parameter>` / `</rfl:parameter>` leaked to the user as text.
+  - Verified live 2026-12-01: `ollama.com/api/chat` with `deepseek-v4.1-flash:1017` returned a structured `message.tool_calls` 3/3 times. The gateway already translates ollama tools both ways (`openai-to-ollama`, `ollama-to-openai`), so the native path just runs now.
+  - The native path had been masked by the shim and carried two bugs, fixed here (`open-sse/translator/response/ollama-to-openai.js`, `open-sse/translator/request/openai-to-ollama.js`, `tests/unit/ollama-native-tools.test.js`): streamed calls arriving in separate chunks all got `index: 0` and the same fallback id, so clients merged them into one call — they are now numbered per stream; an empty tool result (silent command) was dropped, orphaning its call — it is now sent as `(no output)`. History calls are also indexed by position instead of all `0`.
+  - A model that really lacks tools still gets the shim through `capabilities.tools === false` or the model denylist. `ollama-local` was never on the provider list and is unchanged.
+
 # v0.15.287 (2026-12-01)
 
 ## Fix: `<tool_call>` Closed by a Junk Tag Leaked as Raw Text
