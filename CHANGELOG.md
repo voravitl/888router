@@ -1,3 +1,23 @@
+# v0.15.289 (2026-12-01)
+
+Combined release: OCSYNC-002 + OCSYNC-003, approved by the repo owner as one version.
+
+## Fix: Model Catalogue Auto-Sync Now Defaults On and Reports Unserved Combo Members (OCSYNC-002)
+- **Absent `modelAutoSync` now means on (`src/shared/services/modelSyncScheduler.js`, `src/shared/services/initializeApp.js`, `tests/unit/model-sync-default-on.test.js`)**:
+  - The live settings row carries no `modelAutoSync` key, so the opt-in-only default left the OpenCode catalogues refreshing only when a provider page was opened. An explicit `enabled === false` still stops the timer.
+- **A live sync reports combo members the catalogue did not serve (`src/app/api/providers/[id]/models/route.js`, `src/lib/db/repos/comboIssuesRepo.js`, `tests/unit/opencode-sync-combo-issues.test.js`)**:
+  - `pruneRetiredModels` only touches ids that went active -> stale, so a member that was never synced (hand-written, or copied from the other OpenCode catalogue) was never reported. A non-empty live sync of `opencode` or `opencode-go` now returns `comboIssues`: one entry per member whose prefix belongs to that provider and whose id the live catalogue did not serve, with a suggestion taken from the opposite catalogue or the same catalogue's spelling. Read-only: nothing is deleted or rewritten, and an empty or failed upstream answer raises nothing.
+
+## Fix: Sync Scheduler Starts at Boot and the Combos Page Shows `comboIssues` (OCSYNC-003)
+- **Boot start (`src/instrumentation.js`, `tests/unit/model-sync-boot-start.test.js`)**:
+  - `register()` starts the auto-sync scheduler on the nodejs runtime outside the build phase. The dashboard pages are prerendered, so the page-side start never ran in production and `modelAutoSyncStatus.started` stayed false. Starting twice is a no-op, an explicit `enabled=false` keeps it off, and boot starts the timer only — no tick, so a container restart does not hit every upstream.
+- **Sync button returns both providers' issues (`src/app/api/sync-opencode/route.js`, `tests/unit/sync-opencode-combo-issues.test.js`)**:
+  - `POST /api/sync-opencode` returns the union of both providers' `comboIssues`, de-duplicated by combo + member, so the button no longer reports "Synced N models" while a member is unserved.
+- **Combos page (`src/app/(dashboard)/dashboard/combos/page.js`)**:
+  - Each issue renders as `<combo>: <member> → <suggestion|no replacement>`, and the success toast stays when the list is empty. Nothing is deleted: combos, aliases and `syncedModels` are untouched.
+- **Headed evidence (`tests/integration/ocsync-headed.sh`)**:
+  - Builds the repo Dockerfile, boots on an empty volume with no page request, and exits 0 only when the scheduler started within 60 s and both expected `comboIssues` are returned.
+
 # v0.15.288 (2026-12-01)
 
 ## Fix: Ollama Models Were Forced Through the Text Tool Shim Even Though They Support Native Tools
