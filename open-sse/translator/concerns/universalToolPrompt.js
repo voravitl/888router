@@ -1,8 +1,6 @@
 // Universal Tool Call Schema Injector & Token Bomb Guard (Layer 1)
 // Injects XML <tool_call> instructions for models that lack native function calling capabilities.
 
-const NON_TOOL_PROVIDERS = new Set(["ollama"]);
-
 const NON_TOOL_DENYLIST_EXACT = new Set([
   "deepseek-v4-flash-free",
   "mimo-v2.5-free",
@@ -91,13 +89,9 @@ export function shouldInjectUniversalToolPrompt(body, modelInfo = {}, options = 
   }
 
   const modelName = String(modelInfo.model || body.model || "").toLowerCase();
-  const provider = String(modelInfo.provider || "").toLowerCase();
 
-  // Non-tool providers or denylisted open models
-  if (NON_TOOL_PROVIDERS.has(provider)) {
-    return true;
-  }
-
+  // Denylisted open models. Providers are not denylisted wholesale: ollama.com serves
+  // native tool calls (verified live), and a model without tools is flagged by capabilities.tools.
   if (NON_TOOL_DENYLIST_EXACT.has(modelName)) {
     return true;
   }
