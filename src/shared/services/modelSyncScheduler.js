@@ -27,8 +27,13 @@ const g = (global.__modelSync ??= {
   lastResult: null,
 });
 
-function isEnabled(settings) {
-  return settings?.modelAutoSync?.enabled === true;
+/**
+ * Default on: a settings row written before `modelAutoSync` existed has no such
+ * key, and treating that as "off" left every catalogue refreshing only when a
+ * provider page happened to be opened. Only an explicit false disables it.
+ */
+export function isModelSyncEnabled(settings) {
+  return settings?.modelAutoSync?.enabled !== false;
 }
 
 // Providers whose model list is not a live upstream catalogue fetch: OAuth CLIs
@@ -103,6 +108,7 @@ export function getModelSyncStatus() {
     lastRunAt: g.lastRunAt,
     lastResult: g.lastResult,
     intervalMs: C.tickIntervalMs,
+    started: g.interval !== null,
   };
 }
 
@@ -127,6 +133,6 @@ export function stopModelSync() {
 
 /** Apply a settings change (called from the settings route and at boot). */
 export async function configureModelSync(settings) {
-  if (isEnabled(settings)) startModelSync();
+  if (isModelSyncEnabled(settings)) startModelSync();
   else stopModelSync();
 }
