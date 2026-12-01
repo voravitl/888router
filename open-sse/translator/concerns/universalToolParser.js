@@ -62,7 +62,9 @@ function parseDsmlInvokes(text, declaredToolNames) {
  * command could run something the model never wrote.
  */
 function closeTagTerminatedJson(raw) {
-  const m = raw.trimEnd().match(/^([\s\S]*?)\s*<\/[\w:.-]+>$/);
+  // Only a parameter-style closer on its own line (`\n</rfl:parameter>`): an inline `</b>` or `</T>`
+  // can be real command text, and stripping it would drop the end of what the model wrote.
+  const m = raw.trimEnd().match(/^([\s\S]*?)\n[ \t]*<\/(?:[\w.-]+:[\w.-]+|[\w.-]*parameter)>$/i);
   if (!m) return null;
   let out = "";
   let inStr = false;
