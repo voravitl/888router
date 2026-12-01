@@ -42,6 +42,7 @@ export async function POST() {
           provider: providerId,
           ok: true,
           modelCount: models.length,
+          comboIssues: Array.isArray(data?.comboIssues) ? data.comboIssues : [],
           ...(data?.warning ? { warning: data.warning } : {}),
         };
       } catch (err) {
@@ -58,6 +59,20 @@ export async function POST() {
   const anyLiveOk = results.some((r) => r.ok);
   const totalModels = results.reduce((sum, r) => sum + (r.modelCount || 0), 0);
 
+  // Union across both catalogues. A combo member can be reported by either
+  // side (each provider asks the other for its last-synced ids), so the same
+  // combo + member can arrive twice — the member is one defect, show it once.
+  const comboIssues = [];
+  const seenIssues = new Set();
+  for (const result of results) {
+    for (const issue of result.comboIssues || []) {
+      const key = `${issue?.combo}\u0000${issue?.member}`;
+      if (seenIssues.has(key)) continue;
+      seenIssues.add(key);
+      comboIssues.push(issue);
+    }
+  }
+
   if (!anyLiveOk && scriptWarning) {
     return NextResponse.json(
       {
@@ -65,6 +80,7 @@ export async function POST() {
         error: scriptWarning,
         output: scriptOutput,
         results,
+        comboIssues,
       },
       { status: 500 },
     );
@@ -76,5 +92,6 @@ export async function POST() {
     ...(scriptWarning ? { scriptWarning } : {}),
     results,
     totalModels,
+    comboIssues,
   });
 }

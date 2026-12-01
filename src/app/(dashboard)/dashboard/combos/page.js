@@ -108,6 +108,7 @@ export default function CombosPage() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [snapshotTemplate, setSnapshotTemplate] = useState(null);
   const [syncing, setSyncing] = useState(false);
+  const [comboIssues, setComboIssues] = useState([]);
   const [editingCombo, setEditingCombo] = useState(null);
   const [selectedComboId, setSelectedComboId] = useState(null);
   const [activeProviders, setActiveProviders] = useState([]);
@@ -216,6 +217,10 @@ export default function CombosPage() {
       if (data.success) {
         const count = data.output?.match(/Found (\d+) models/)?.[1] || "models";
         message.success(`Synced ${count} models from live OpenCode catalog`);
+        // A combo member the live catalogue no longer serves is reported, not
+        // deleted: the owner decides what to do. Shown only when there is one,
+        // so a clean sync keeps the toast as its only feedback.
+        setComboIssues(Array.isArray(data.comboIssues) ? data.comboIssues : []);
         fetchData();
       } else {
         message.error(`Sync failed: ${data.error}`);
@@ -643,6 +648,31 @@ export default function CombosPage() {
           </div>
         }
       />
+
+      {comboIssues.length > 0 && (
+        <Card padding="sm" className="border border-warning/40 bg-warning/5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-text-main m-0">
+                {comboIssues.length} combo member{comboIssues.length > 1 ? "s" : ""} not served by the live catalogue
+              </p>
+              <p className="text-xs text-text-muted mt-1 mb-0">
+                Nothing was changed. Update the member or leave it — the combo keeps its current list.
+              </p>
+              <ul className="mt-2 mb-0 pl-4 text-xs text-warning">
+                {comboIssues.map((issue) => (
+                  <li key={`${issue.combo}:${issue.member}`}>
+                    {`${issue.combo}: ${issue.member} → ${issue.suggestion || "no replacement"}`}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <Button size="small" onClick={() => setComboIssues([])}>
+              Dismiss
+            </Button>
+          </div>
+        </Card>
+      )}
 
       {workspaceTab === "auto" ? (
         <AutoComboCatalog
