@@ -55,6 +55,39 @@ function parseDsmlInvokes(text, declaredToolNames) {
 }
 
 /**
+ * Rescues JSON the model ended with a stray closing tag instead of closing it, e.g.
+ * `{"name":"shell","arguments":{"command":"ls</rfl:parameter>` (seen live from deepseek-v4.1-flash).
+ * The tag marks where the model meant the value to end, so we close the open string/braces there.
+ * Without such a tag the JSON is merely truncated and stays rejected: completing a cut-off
+ * command could run something the model never wrote.
+ */
+function closeTagTerminatedJson(raw) {
+  // Only a parameter-style closer on its own line (`\n</rfl:parameter>`): an inline `</b>` or `</T>`
+  // can be real command text, and stripping it would drop the end of what the model wrote.
+  const m = raw.trimEnd().match(/^([\s\S]*?)\n[ \t]*<\/((?:[\w.-]+:[\w.-]+|[\w.-]*parameter))>$/i);
+  // A matching opener in the body means the closer is real content (e.g. XML written by a heredoc).
+  if (!m || m[1].includes(`<${m[2]}`)) return null;
+  let out = "";
+  let inStr = false;
+  let esc = false;
+  const closers = [];
+  for (const ch of m[1].trim()) {
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      else if (ch === "\n") { out += "\\n"; continue; }
+    } else if (ch === '"') inStr = true;
+    else if (ch === "{") closers.push("}");
+    else if (ch === "[") closers.push("]");
+    else if (ch === "}" || ch === "]") closers.pop();
+    out += ch;
+  }
+  if (inStr) out += '"';
+  return repairAndParseJson(out + closers.reverse().join(""));
+}
+
+/**
  * Extracts declared tool names from body.tools array for Strict Schema Name Matching
  */
 export function getDeclaredToolNames(tools) {
@@ -89,7 +122,7 @@ export function parseUniversalToolCalls(text, declaredToolNames = new Set()) {
     const rawJsonContent = xmlMatch[1];
     if (!rawJsonContent || !rawJsonContent.trim()) continue;
 
-    const parsed = repairAndParseJson(rawJsonContent);
+    const parsed = repairAndParseJson(rawJsonContent) ?? closeTagTerminatedJson(rawJsonContent);
 
     // Always strip matched XML tag from cleanText
     cleanText = cleanText.replace(xmlMatch[0], "").trim();

@@ -1,3 +1,11 @@
+# v0.15.287 (2026-12-01)
+
+## Fix: `<tool_call>` Closed by a Junk Tag Leaked as Raw Text
+- **Tag-terminated JSON is rescued (`open-sse/translator/concerns/universalToolParser.js`, `open-sse/transformer/streamToolShim.js`, `tests/unit/universal-tool-engine.test.js`)**:
+  - Live 2026-12-01, `deepseek-v4.1-flash` via the universal tool shim: `<tool_call>{"name":"shell","arguments":{"command":"ls …</rfl:parameter>` — the JSON was never closed and there was no `</tool_call>`, so opencode showed the raw tag text instead of running the tool.
+  - When the body fails to parse and ends in a parameter-style closing tag on its own line (`\n</rfl:parameter>`, `</…:…>` or `</…parameter>`), that tag is taken as the end of the value: the open string and braces are closed there and the call is emitted. At stream end an unclosed `<tool_call>` is given a closer so this path runs.
+  - JSON that is merely cut off (no closing tag) is still rejected and passed through as text. Completing a truncated command could run something the model never wrote (`rm -rf /tmp/x` → `rm -rf /`). So is an inline or non-parameter closer such as `echo </b>`, which may be real command text.
+
 # v0.15.286 (2026-12-01)
 
 ## Fix: DeepSeek DSML `invoke` Tool Calls Were Dropped and Leaked as Text

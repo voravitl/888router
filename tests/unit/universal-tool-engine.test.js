@@ -539,4 +539,29 @@ describe("resolveUniversalToolsMode precedence", () => {
     expect(out).toContain('"finish_reason":"tool_calls"');
     expect(out).not.toContain("DSML");
   });
+
+  it("rescues a <tool_call> whose JSON the model ended with a stray closing tag, but not plain truncation", async () => {
+    const stream = async (text) => {
+      const shim = createStreamToolShimTransformStream([{ name: "shell" }], "openai");
+      const writer = shim.writable.getWriter();
+      const readPromise = new Response(shim.readable).text();
+      for (let i = 0; i < text.length; i += 4) {
+        await writer.write(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text.slice(i, i + 4) } }] })}\n\n`));
+      }
+      await writer.close();
+      return readPromise;
+    };
+    // live deepseek-v4.1-flash output: unterminated JSON, closed by a junk tag, no </tool_call>
+    const out = await stream(`<tool_call>\n{"name": "shell", "arguments": {"command":"ls ~/x 2>/dev/null\n</rfl:parameter>`);
+    expect(out).toContain('"name":"shell"');
+    expect(out).toContain(JSON.stringify(JSON.stringify({ command: "ls ~/x 2>/dev/null" })).slice(1, -1));
+    expect(out).not.toContain("rfl:parameter");
+    // merely cut off: never complete the command, pass it through as text
+    const cut = await stream(`<tool_call>{"name":"shell","arguments":{"command":"rm -rf /`);
+    expect(cut).not.toContain('"tool_calls"');
+    // a closer that may be real command text (inline, or not parameter-like) is never stripped
+    for (const body of ['{"name":"shell","arguments":{"command":"cat a; echo </b>', '{"name":"shell","arguments":{"command":["ls","-la</p>', '{"name":"shell","arguments":{"command":"x\\n</T>', '{"name":"shell","arguments":{"command":"cat > a.xml <<EOF\n<a:b>\n</a:b>']) {
+      expect(parseUniversalToolCalls(`<tool_call>${body}</tool_call>`, new Set(["shell"])).toolCalls).toHaveLength(0);
+    }
+  });
 });
