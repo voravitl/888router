@@ -482,7 +482,9 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
       // Stream ended inside a tool tag (e.g. DSML invokes closed but the <…tool_calls> wrapper never was):
       // parse what we have rather than dropping the calls as raw text.
       if (inToolTag && textBuffer) {
-        const parsed = parseUniversalToolCalls(textBuffer, declaredNames);
+        // A <tool_call> the model never closed: let the parser see a closer so a tag-terminated body can be rescued.
+        const unclosedXml = textBuffer.includes("<tool_call>") && !textBuffer.includes("</tool_call>");
+        const parsed = parseUniversalToolCalls(unclosedXml ? `${textBuffer}</tool_call>` : textBuffer, declaredNames);
         if (parsed.hasToolCalls) {
           if (parsed.text && parsed.text.trim()) emitTextChunk(parsed.text, null, clientFormat, controller);
           closeTextBlockForClaude(controller);
