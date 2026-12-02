@@ -1,3 +1,19 @@
+# v0.15.290 (2026-12-02)
+
+## Fix: Empty 200 Tool-Shim Streams, 1-Model Cooldowns, `[400003]` Context Locks, `noauth` 429 Blocks & Loop Breaker Retries
+- **Tool-shim no longer wipes XML-only streams to 0 bytes (`open-sse/transformer/streamToolShim.js`, `tests/unit/universal-tool-engine.test.js`)**:
+  - When `parseUniversalToolCalls` rejects/strips a malformed or undeclared `<tool_call>` tag and no text or tool calls were emitted on the stream, `streamToolShim` now emits fallback diagnostic text (`[Tool call omitted: invalid or undeclared tool]`) before closing instead of wiping `textBuffer` and emitting 0 bytes to `comboStreamGuard` (while keeping undeclared tool tag stripping intact).
+- **1-model combos no longer self-park on stream-head timeout (`open-sse/services/combo.js`, `tests/unit/combo-all-failed-retry-after.test.js`)**:
+  - `markComboHeadTimeout()` is now gated on `eligibleModels.length > 1`, so a 1-model combo never locks itself out for 30s after an empty/timed-out SSE stream; when all eligible models are skipped by head-timeout cooldown, `lastStatus` defaults to `503`.
+- **No `reset after 0s` or 5s hop-cooldown storms on `FreeUsageLimitError` (`open-sse/services/combo.js`, `open-sse/config/errorConfig.js`, `tests/unit/combo-all-failed-retry-after.test.js`)**:
+  - `freeusagelimiterror` now sets `parkMs: 60 * 1000` alongside `cooldownMs: COOLDOWN.short`, and `handleComboChat` prefers `parkMs` / `Retry-After` headers over short hop `cooldownMs` when deriving `earliestRetryAfter` and clamps expired timestamps to at least `+1s` so `reset after 0s` is never emitted.
+- **Direct `noauth` respects `STRIKE_429` cache blocks (`src/sse/services/auth.js`, `tests/unit/provider-quota-noauth-pool.test.js`)**:
+  - `pickVirtualNoAuthConnection` now checks `isPairBlocked(providerId, "noauth", model)` on both `__direct__` and zero-pool `noauth` paths (and when `exclude.size > 0` with no pools), returning `allRateLimited: true` with the active `Retry-After` window; `markAccountUnavailable` also preserves the larger of `rulePark` and `Retry-After` header `parkMs`.
+- **`[400003] Input tokens exceed the model context limit.` is request-scoped (`open-sse/config/errorConfig.js`, `open-sse/services/combo.js`, `tests/unit/error-config-permanent-model-error.test.js`, `tests/unit/combo-all-failed-retry-after.test.js`)**:
+  - Added `"exceed the model context"` and `"[400003]"` as request-scoped `modelError: true` rules in `ERROR_RULES` (without `permanentModelError`), and updated `extractUpstreamContextExceeded` regex to `exceeds? the (?:model )?context` so singular `"exceed"` normalizes to HTTP 400 `context_length_exceeded` without locking accounts.
+- **Loop breaker ignores transient gateway retries (`open-sse/utils/loopBreaker.js`, `src/sse/handlers/chat.js`, `tests/unit/loop-breaker.test.js`)**:
+  - `handleChat` now rolls back the `session_burst_loop` counter via `rollbackLoopBreakerBurst()` whenever dispatch returns a transient gateway/upstream status (`429`, `502`, `503`, `504`) or throws, preventing client retries after transient errors from tripping HTTP 400 `loop_detected`.
+
 # v0.15.289 (2026-12-01)
 
 Combined release: OCSYNC-002 + OCSYNC-003, approved by the repo owner as one version.
