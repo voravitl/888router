@@ -25,7 +25,12 @@ import { isClientAbort } from "open-sse/utils/abort.js";
 import { handleComboChat, handleFusionChat, normalizePersistedStrategy, attachRouterDecisionHeader } from "open-sse/services/combo.js";
 import { handleBypassRequest } from "open-sse/utils/bypassHandler.js";
 import { detectFormat } from "open-sse/services/provider.js";
-import { detectRunawayLoop, buildLoopBreakerErrorResponse } from "open-sse/utils/loopBreaker.js";
+import {
+  detectRunawayLoop,
+  buildLoopBreakerErrorResponse,
+  isLoopBreakerTransientStatus,
+  rollbackLoopBreakerBurst,
+} from "open-sse/utils/loopBreaker.js";
 import { resolveChatSessionAffinityKey, getPinnedConnection, pinConnection } from "open-sse/utils/sessionAffinity.js";
 import { trackPendingRequest } from "@/lib/usageDb";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
@@ -119,8 +124,9 @@ export async function handleChat(request, clientRawRequest = null) {
   if (bypassResponse) return bypassResponse.response || bypassResponse;
 
   // Runaway Loop Circuit Breaker: stop stuck identical tool/error loops before upstream dispatch (HTTP 400)
+  let loopVerdict = null;
   if (settings.loopBreakerEnabled !== false) {
-    const loopVerdict = detectRunawayLoop({
+    loopVerdict = detectRunawayLoop({
       body,
       headers: clientRawRequest?.headers || (request?.headers ? Object.fromEntries(request.headers.entries()) : {}),
     });
@@ -146,61 +152,72 @@ export async function handleChat(request, clientRawRequest = null) {
   // openai" — an error about credentials for a model nobody asked for.
   const { base: comboName, suffix: thinkingSuffix } = splitThinkingSuffix(modelStr);
   const comboModels = await getComboModels(comboName);
-  if (comboModels) {
-    const members = applyThinkingSuffixToMembers(comboModels, thinkingSuffix);
-    // Check for combo-specific strategy first, fallback to global
-    const comboStrategies = settings.comboStrategies || {};
-    const comboSpecificStrategy = comboStrategies[comboName]?.fallbackStrategy;
-    const comboStrategy = normalizePersistedStrategy(comboSpecificStrategy || settings.comboStrategy || "fallback", comboName);
+  let response;
+  try {
+    if (comboModels) {
+      const members = applyThinkingSuffixToMembers(comboModels, thinkingSuffix);
+      // Check for combo-specific strategy first, fallback to global
+      const comboStrategies = settings.comboStrategies || {};
+      const comboSpecificStrategy = comboStrategies[comboName]?.fallbackStrategy;
+      const comboStrategy = normalizePersistedStrategy(comboSpecificStrategy || settings.comboStrategy || "fallback", comboName);
 
-    if (comboStrategy === "fusion") {
-      log.info("CHAT", `Combo "${comboName}" with ${members.length} models (strategy: fusion)`);
-      return handleFusionChat({
-        body,
-        models: members,
-        resolveModelInfo: getModelInfo,
-        handleSingleModel: (b, m, isPanel, opts) => {
-          let cleanRawReq = clientRawRequest;
-          if (isPanel && clientRawRequest) {
-            const { tools, tool_choice, ...cleanBody } = clientRawRequest.body || {};
-            cleanRawReq = { ...clientRawRequest, body: cleanBody };
-          }
-          return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, true, 0, {
+      if (comboStrategy === "fusion") {
+        log.info("CHAT", `Combo "${comboName}" with ${members.length} models (strategy: fusion)`);
+        response = await handleFusionChat({
+          body,
+          models: members,
+          resolveModelInfo: getModelInfo,
+          handleSingleModel: (b, m, isPanel, opts) => {
+            let cleanRawReq = clientRawRequest;
+            if (isPanel && clientRawRequest) {
+              const { tools, tool_choice, ...cleanBody } = clientRawRequest.body || {};
+              cleanRawReq = { ...clientRawRequest, body: cleanBody };
+            }
+            return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, true, 0, {
+              ...opts,
+              sessionAffinityEnabled: settings.sessionAffinityEnabled !== false,
+            });
+          },
+          log,
+          comboName,
+          judgeModel: comboStrategies[comboName]?.judgeModel,
+          tuning: comboStrategies[comboName]?.fusionTuning,
+          signal: request?.signal,
+        });
+      } else {
+        const comboStickyLimit = settings.comboStickyRoundRobinLimit;
+        log.info("CHAT", `Combo "${comboName}" with ${members.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
+        response = await handleComboChat({
+          body,
+          models: members,
+          resolveModelInfo: getModelInfo,
+          handleSingleModel: (b, m, opts) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, true, 0, {
             ...opts,
             sessionAffinityEnabled: settings.sessionAffinityEnabled !== false,
-          });
-        },
-        log,
-        comboName,
-        judgeModel: comboStrategies[comboName]?.judgeModel,
-        tuning: comboStrategies[comboName]?.fusionTuning,
-        signal: request?.signal,
+          }),
+          log,
+          comboName,
+          comboStrategy,
+          comboStickyLimit,
+          getComboConnections: getProviderConnections,
+          signal: request?.signal,
+        });
+      }
+    } else {
+      // Single model request
+      response = await handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, false, 0, {
+        sessionAffinityEnabled: settings.sessionAffinityEnabled !== false,
       });
     }
-
-    const comboStickyLimit = settings.comboStickyRoundRobinLimit;
-    log.info("CHAT", `Combo "${comboName}" with ${members.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
-    return handleComboChat({
-      body,
-      models: members,
-      resolveModelInfo: getModelInfo,
-      handleSingleModel: (b, m, opts) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, true, 0, {
-        ...opts,
-        sessionAffinityEnabled: settings.sessionAffinityEnabled !== false,
-      }),
-      log,
-      comboName,
-      comboStrategy,
-      comboStickyLimit,
-      getComboConnections: getProviderConnections,
-      signal: request?.signal,
-    });
+  } catch (err) {
+    if (loopVerdict?.burstRef) rollbackLoopBreakerBurst(loopVerdict);
+    throw err;
   }
 
-  // Single model request
-  return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, false, 0, {
-    sessionAffinityEnabled: settings.sessionAffinityEnabled !== false,
-  });
+  if (loopVerdict?.burstRef && isLoopBreakerTransientStatus(response?.status)) {
+    rollbackLoopBreakerBurst(loopVerdict);
+  }
+  return response;
 }
 
 /**

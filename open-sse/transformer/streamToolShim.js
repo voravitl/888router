@@ -6,6 +6,7 @@ import { parseUniversalToolCalls, getDeclaredToolNames } from "../translator/con
 import { repairAndParseJson } from "../translator/concerns/jsonAutoRepair.js";
 
 const MAX_BUFFER_SIZE = 64 * 1024; // 64KB safety cap against memory DoS
+const REJECTED_TOOL_FALLBACK_TEXT = "[Tool call omitted: invalid or undeclared tool]";
 
 // DeepSeek DSML namespace uses the fullwidth vertical bar (U+FF5C), not "|".
 const DSML_NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
@@ -120,6 +121,18 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
   let nextBlockIndex = 0;      // monotonic high-water mark for block allocation
   let openBlockIndex = -1;    // currently open block from upstream (-1 = none)
   let hasEmittedToolCalls = false;
+  let hasEmittedText = false;
+  let hasRejectedToolTag = false;
+  let lastRejectedJson = null;
+
+  function flushRejectedToolFallback(jsonArg, controller) {
+    if (!hasRejectedToolTag || hasEmittedToolCalls || hasEmittedText) return;
+    hasRejectedToolTag = false;
+    if (clientFormat === "claude" && openBlockIndex < 0 && nextBlockIndex > 0) {
+      textBlockClosed = true;
+    }
+    emitTextChunk(REJECTED_TOOL_FALLBACK_TEXT, jsonArg || lastRejectedJson, clientFormat, controller);
+  }
 
   function processLine(line, controller) {
     const trimmed = line.trim();
@@ -146,6 +159,7 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
     if (dataStr === "[DONE]") {
       // Hold [DONE] for flush if tool calls were emitted or tag is buffering
       if (!inToolTag && !hasEmittedToolCalls) {
+        flushRejectedToolFallback(null, controller);
         sawMessageStop = true;
         controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
       }
@@ -174,6 +188,16 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
 
       if (json.type === "message_stop" && !inToolTag && !hasEmittedToolCalls) {
         sawMessageStop = true;
+      }
+
+      if (
+        json.type === "content_block_stop" &&
+        hasRejectedToolTag &&
+        !hasEmittedToolCalls &&
+        !hasEmittedText &&
+        (json.index === openBlockIndex || json.index === pendingEmptyTextBlockIndex)
+      ) {
+        flushRejectedToolFallback(json, controller);
       }
 
       // Track upstream block lifecycle for monotonic index allocation
@@ -249,6 +273,9 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
             inToolTag = false;
             if (parsed.text && parsed.text.trim()) {
               emitTextChunk(parsed.text, json, clientFormat, controller);
+            } else if (!hasEmittedToolCalls && !hasEmittedText) {
+              hasRejectedToolTag = true;
+              lastRejectedJson = json;
             }
             textBuffer = "";
             pendingEventName = "";
@@ -278,6 +305,13 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
       // Pass non-text data events (e.g. message_start, content_block_start, ping) through when not inside tool tag
       // But track empty text blocks: if a text block starts with no content, don't forward it
       if (!inToolTag && !hasEmittedToolCalls) {
+        if (
+          json.choices?.[0]?.finish_reason ||
+          (json.type === "message_delta" && json.delta?.stop_reason) ||
+          json.type === "message_stop"
+        ) {
+          flushRejectedToolFallback(json, controller);
+        }
         if (json.type === "content_block_start" && json.content_block?.type === "text" && !json.content_block?.text) {
           // Empty text block — buffer and skip unless deltas arrive
           pendingEmptyTextBlockIndex = json.index;
@@ -352,6 +386,7 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
   }
 
   function emitToolCallChunk(tc, index, format, controller) {
+    hasRejectedToolTag = false;
     if (format === "claude") {
       const blockIndex = nextBlockIndex++;
       const toolUseId = tc.id || `toolu_${Date.now()}_${index}`;
@@ -406,6 +441,8 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
   }
 
   function emitTextChunk(text, originalJson, format, controller) {
+    hasEmittedText = true;
+    hasRejectedToolTag = false;
     if (format === "claude") {
       if (pendingEmptyTextBlockIndex >= 0) {
         controller.enqueue(new TextEncoder().encode(`event: content_block_start\ndata: ${JSON.stringify({
@@ -501,6 +538,8 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
         emitTextChunk(textBuffer, null, clientFormat, controller);
         textBuffer = "";
       }
+
+      flushRejectedToolFallback(null, controller);
 
       // Emit terminal tool_calls finish_reason / stop_reason BEFORE [DONE] or message_stop
       if (hasEmittedToolCalls) {

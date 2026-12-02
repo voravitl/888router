@@ -1228,7 +1228,7 @@ function extractUpstreamContextExceeded(errorText, errorCode, candidateFit, esti
   const isContextError =
     code === "context_length_exceeded" ||
     code === "content_length_exceeds_threshold" ||
-    /prompt is too long|input is too long|context_length_exceeded|content_length_exceeds_threshold|maximum context length|exceeds the (?:model )?context|exceeds the context window|context window exceeded|max_model_len|token count.*exceeds/i.test(text);
+    /prompt is too long|input is too long|context_length_exceeded|content_length_exceeds_threshold|maximum context length|exceeds? the (?:model )?context|exceeds the context window|context window exceeded|max_model_len|token count.*exceeds/i.test(text);
   if (!isContextError) return null;
 
   let promptTokens = null;
@@ -1393,6 +1393,7 @@ export async function handleComboChat({ body, models, handleSingleModel, resolve
       resetHints.set(i, parkedUntil);
       log.info("COMBO", `Skipping model ${i + 1}/${rotatedModels.length}: ${modelStr} (stream-head timeout cooldown, ${Math.ceil((parkedUntil - Date.now()) / 1000)}s left)`);
       lastError = lastError ? `${lastError}; ${modelStr} in stream-head timeout cooldown` : `${modelStr} in stream-head timeout cooldown`;
+      if (!lastStatus) lastStatus = 503;
       continue;
     }
 
@@ -1578,8 +1579,10 @@ export async function handleComboChat({ body, models, handleSingleModel, resolve
               await safeCancelReader(reader);
               if (signal?.aborted) break;
               // Park the slow model so the next request starts from a healthy
-              // candidate instead of repeating the same stall.
-              markComboHeadTimeout(modelStr);
+              // candidate instead of repeating the same stall (only when fallback exists).
+              if (eligibleModels.length > 1) {
+                markComboHeadTimeout(modelStr);
+              }
               lastError = `stream head ${timeoutType} timeout (${timedOutDurationMs}ms)`;
               if (!lastStatus) lastStatus = 504;
               continue;
@@ -1685,8 +1688,11 @@ export async function handleComboChat({ body, models, handleSingleModel, resolve
               await safeCancelReader(reader);
               // The empty verdict cost the full head-wait just like a stall
               // does — park the hop for the same 30s so a brownout window
-              // does not re-charge every request for the same dead candidate.
-              markComboHeadTimeout(modelStr);
+              // does not re-charge every request for the same dead candidate
+              // (never self-park a 1-model combo).
+              if (eligibleModels.length > 1) {
+                markComboHeadTimeout(modelStr);
+              }
               lastError = lastError ? `${lastError}; empty stream content` : "empty stream content";
               if (!lastStatus) lastStatus = 502;
               continue;
@@ -1920,7 +1926,7 @@ export async function handleComboChat({ body, models, handleSingleModel, resolve
       }
 
       // Check if should fallback to next model
-      const { shouldFallback, cooldownMs, modelError, permanentModelError } = checkFallbackError(result.status, errorText);
+      const { shouldFallback, cooldownMs, parkMs, modelError, permanentModelError } = checkFallbackError(result.status, errorText);
       if (!firstContextExceeded && (result.status === 400 || result.status === 413 || modelError)) {
         firstContextExceeded = extractUpstreamContextExceeded(
           errorText,
@@ -2048,19 +2054,26 @@ export async function handleComboChat({ body, models, handleSingleModel, resolve
         break;
       }
       if (quotaLimited) {
-        // Prefer an explicit retryAfter; else derive a cooldown from the
-        // fallback classifier so the client gets a usable retry window.
+        // Prefer an explicit retryAfter (body or Retry-After header); else
+        // derive a cooldown from the fallback classifier (preferring longer
+        // parkMs over tiny hop cooldownMs so client hints reflect real lockouts).
         // Either way the lock is recorded for the next request's pre-skip.
         const isComboWrapper = typeof modelStr === "string" && !modelStr.includes("/");
+        const effectiveQuotaCooldownMs = (parkMs && parkMs > (cooldownMs || 0)) ? parkMs : cooldownMs;
+        const derivedUntil = !retryAfter
+          ? (resetMs != null
+              ? new Date(resetMs).toISOString()
+              : (effectiveQuotaCooldownMs && effectiveQuotaCooldownMs > 0 ? getUnavailableUntil(effectiveQuotaCooldownMs) : null))
+          : null;
         const rawLockMs = retryAfter
           ? new Date(retryAfter).getTime()
-          : (cooldownMs && cooldownMs > 0 ? new Date(getUnavailableUntil(cooldownMs)).getTime() : NaN);
+          : (derivedUntil ? new Date(derivedUntil).getTime() : NaN);
         const lockMs = isComboWrapper && Number.isFinite(rawLockMs)
           ? Math.min(rawLockMs, Date.now() + COMBO_WRAPPER_MAX_LOCK_MS)
           : rawLockMs;
         if (Number.isFinite(lockMs)) markComboKnownUnavailable(modelStr, lockMs, isComboWrapper ? "transient" : "rate-limit");
-        if (!retryAfter && cooldownMs && cooldownMs > 0) {
-          earliestRetryAfter = getUnavailableUntil(cooldownMs);
+        if (derivedUntil && (!earliestRetryAfter || new Date(derivedUntil) < new Date(earliestRetryAfter))) {
+          earliestRetryAfter = derivedUntil;
         }
         // Short rate limit: record for second-pass recovery only when the
         // response carried an explicit recovery instant (retryAfter or
@@ -2259,7 +2272,11 @@ export async function handleComboChat({ body, models, handleSingleModel, resolve
   const failureMeta = { strategy: effectiveStrategy, model: "none", fallbackCount: rotatedModels.length, status: "error", triedModels: rotatedModels };
 
   if (earliestRetryAfter) {
-    const retryHuman = formatRetryAfter(earliestRetryAfter);
+    const earliestMs = new Date(earliestRetryAfter).getTime();
+    const effectiveRetryAfter = !Number.isFinite(earliestMs) || earliestMs <= Date.now() + 50
+      ? new Date(Date.now() + 1000).toISOString()
+      : earliestRetryAfter;
+    const retryHuman = formatRetryAfter(effectiveRetryAfter);
     log.warn("COMBO", `All models quota-limited, returning 429 retry-after (${retryHuman}) | ${msg}`);
     // Quota-limited (every model hit a rate limit and layer below already
     // rotated through all proxy pools/accounts): return 429 so the client
@@ -2267,7 +2284,7 @@ export async function handleComboChat({ body, models, handleSingleModel, resolve
     // that shares the same exhausted quota/pool. The layer below (chat.js +
     // auth.js) has already tried every eligible proxy pool before this 429.
     return attachRouterDecisionHeader(
-      unavailableResponse(HTTP_STATUS.RATE_LIMITED, msg, earliestRetryAfter, retryHuman),
+      unavailableResponse(HTTP_STATUS.RATE_LIMITED, msg, effectiveRetryAfter, retryHuman),
       failureMeta,
     );
   }

@@ -4,6 +4,7 @@ import { adaptHistoryForUniversalTools } from "../../open-sse/translator/concern
 import { parseUniversalToolCalls } from "../../open-sse/translator/concerns/universalToolParser.js";
 import { repairAndParseJson } from "../../open-sse/translator/concerns/jsonAutoRepair.js";
 import { createStreamToolShimTransformStream } from "../../open-sse/transformer/streamToolShim.js";
+import { createComboStreamGuard } from "../../open-sse/services/comboStreamGuard.js";
 import { stripContextSuffix, parseModel } from "../../open-sse/services/model.js";
 import { handleNonStreamingResponse } from "../../open-sse/handlers/chatCore/nonStreamingHandler.js";
 import { handleForcedSSEToJson } from "../../open-sse/handlers/chatCore/sseToJsonHandler.js";
@@ -563,5 +564,69 @@ describe("resolveUniversalToolsMode precedence", () => {
     for (const body of ['{"name":"shell","arguments":{"command":"cat a; echo </b>', '{"name":"shell","arguments":{"command":["ls","-la</p>', '{"name":"shell","arguments":{"command":"x\\n</T>', '{"name":"shell","arguments":{"command":"cat > a.xml <<EOF\n<a:b>\n</a:b>']) {
       expect(parseUniversalToolCalls(`<tool_call>${body}</tool_call>`, new Set(["shell"])).toolCalls).toHaveLength(0);
     }
+  });
+
+  it("emits fallback diagnostic text instead of 0 bytes when stream has only malformed or undeclared <tool_call>", async () => {
+    const runThroughShimAndGuard = async (chunks, format = "openai", tools = [{ name: "declared_tool" }]) => {
+      const shim = createStreamToolShimTransformStream(tools, format);
+      const writer = shim.writable.getWriter();
+      const readPromise = new Response(shim.readable).text();
+      for (const chunk of chunks) {
+        await writer.write(new TextEncoder().encode(chunk));
+      }
+      await writer.close();
+      const outputText = await readPromise;
+
+      const guard = createComboStreamGuard();
+      guard.feed(new TextEncoder().encode(outputText));
+      guard.feedEnd();
+      return { outputText, guard };
+    };
+
+    // 1. OpenAI SSE with only malformed <tool_call> JSON + finish_reason: "stop" + [DONE]
+    const malformed = await runThroughShimAndGuard([
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "<tool_call>{bad json}</tool_call>" } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`,
+      `data: [DONE]\n\n`,
+    ]);
+    expect(malformed.guard.isEmpty()).toBe(false);
+    expect(malformed.outputText).not.toContain("<tool_call>");
+    expect(malformed.outputText).toContain("data: [DONE]");
+
+    // 2. OpenAI SSE with only undeclared tool name
+    const undeclared = await runThroughShimAndGuard([
+      `data: ${JSON.stringify({ choices: [{ delta: { content: '<tool_call>{"name":"undeclared_tool","arguments":{}}</tool_call>' } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`,
+      `data: [DONE]\n\n`,
+    ]);
+    expect(undeclared.guard.isEmpty()).toBe(false);
+    expect(undeclared.outputText).not.toContain("<tool_call>");
+    expect(undeclared.outputText).not.toContain("undeclared_tool");
+
+    // 3. Claude SSE with empty text block + malformed <tool_call> + content_block_stop
+    const claudeMalformed = await runThroughShimAndGuard([
+      `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "msg_1", role: "assistant", content: [] } })}\n\n`,
+      `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}\n\n`,
+      `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "<tool_call>{bad}</tool_call>" } })}\n\n`,
+      `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`,
+      `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" } })}\n\n`,
+      `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+    ], "claude");
+    expect(claudeMalformed.guard.isEmpty()).toBe(false);
+    expect(claudeMalformed.outputText).toContain("content_block_start");
+    expect(claudeMalformed.outputText).toContain("content_block_delta");
+    expect(claudeMalformed.outputText).toContain("content_block_stop");
+    expect(claudeMalformed.outputText).not.toContain("<tool_call>");
+
+    // 4. Malformed <tool_call> followed by real text should emit only real text
+    const followedByText = await runThroughShimAndGuard([
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "<tool_call>{bad}</tool_call>" } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "Here is the real answer." } }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`,
+      `data: [DONE]\n\n`,
+    ]);
+    expect(followedByText.guard.isEmpty()).toBe(false);
+    expect(followedByText.outputText).toContain("Here is the real answer.");
+    expect(followedByText.outputText).not.toContain("[Tool call");
   });
 });

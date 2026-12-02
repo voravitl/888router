@@ -333,4 +333,68 @@ describe("Runaway Loop Circuit Breaker (open-sse/utils/loopBreaker.js + chat.js)
     expect(claudeJson.error?.type).toBe("invalid_request_error");
     expect(mocks.handleChatCoreMock).not.toHaveBeenCalled();
   });
+
+  it("chat.js does NOT count gateway transient failures (429/502/503/504) toward session_burst_loop 400", async () => {
+    mocks.getSettings.mockResolvedValue({
+      requireApiKey: false,
+      loopBreakerEnabled: true,
+      sessionAffinityEnabled: true,
+    });
+    mocks.getComboModelsMock.mockResolvedValue(null);
+    mocks.getModelInfoMock.mockResolvedValue({ provider: "opencode", model: "hy4-flash-free" });
+    mocks.getProviderCredentialsMock.mockResolvedValue({
+      connectionId: "conn-1",
+      connectionName: "opencode-1",
+      apiKey: "sk-test",
+      providerSpecificData: {},
+    });
+    mocks.checkAndRefreshTokenMock.mockImplementation(async (_p, creds) => creds);
+
+    const { handleChat } = await setupLoopBreakerChatMocks();
+
+    const makeReq = () => new Request("http://localhost/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-hermes-session-id": "hermes-transient-retry-1",
+      },
+      body: JSON.stringify({
+        model: "opencode/hy4-flash-free",
+        messages: [
+          { role: "user", content: "check repo" },
+          { role: "assistant", tool_calls: [{ id: "1", function: { name: "bash", arguments: '{"cmd":"ls"}' } }] },
+          { role: "tool", tool_call_id: "1", content: "ok" },
+        ],
+      }),
+    });
+
+    const transientStatuses = [502, 503, 429, 504, 502, 503, 502];
+    for (const status of transientStatuses) {
+      mocks.handleChatCoreMock.mockResolvedValueOnce({
+        success: false,
+        status,
+        error: `Gateway error ${status}`,
+        response: new Response(JSON.stringify({ error: { message: `err ${status}` } }), { status }),
+      });
+      const res = await handleChat(makeReq());
+      expect(res.status).toBe(status);
+      expect(res.headers.get("X-888-Loop-Breaker")).toBeNull();
+    }
+    expect(mocks.handleChatCoreMock).toHaveBeenCalledTimes(transientStatuses.length);
+
+    // Real non-transient identical requests still trip session_burst_loop on the 6th call
+    for (let i = 0; i < 5; i++) {
+      mocks.handleChatCoreMock.mockResolvedValueOnce({
+        success: true,
+        response: new Response(JSON.stringify({ ok: true }), { status: 200 }),
+      });
+      const res = await handleChat(makeReq());
+      expect(res.status).toBe(200);
+    }
+    const tripped = await handleChat(makeReq());
+    expect(tripped.status).toBe(400);
+    expect(tripped.headers.get("X-888-Loop-Breaker")).toBe("tripped");
+    const json = await tripped.json();
+    expect(json.error?.reason).toBe("session_burst_loop");
+  });
 });
