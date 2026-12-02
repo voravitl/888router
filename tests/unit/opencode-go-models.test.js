@@ -35,22 +35,23 @@ describe("OpenCode Go model catalog", () => {
       "deepseek-v4-pro", "deepseek-v4.1-flash",
       "mimo-v2.6-flash", "mimo-v2.6-pro",
       "hy4-preview", "hy4", "hy3", "step-5-preview",
-      "beam-free", "iceman-contributor-free",
+      "beam-contributor", "iceman-contributor-free",
       "minimax-m3", "minimax-m3.1-flash",
       "qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus",
       "grok-4.7",
       "gpt-6-luna", "gpt-5.6-luna",
       "muse-spark-1.3-contributor", "muse-spark-1.2-contributor",
       "gemini-4-argon", "claude-haiku-5-5",
-      "hy4-flash-free", "qwen4-max",
+      "hy4-flash", "qwen4-max",
     ]);
   });
 
-  it("does NOT advertise ids the upstream deprecated (410 ModelDeprecated, live-verified 2026-11-27)", () => {
-    // Live probes through the gateway: longcat-2.5-free → "Use longcat-2.5
-    // instead"; glm-5.2 → "Use glm-5.3 instead"; longcat-2.0 → "Use
-    // longcat-2.5 instead". All three are absent from GET /zen/go/v1/models.
-    for (const retired of ["glm-5.2", "longcat-2.0", "longcat-2.5-free"]) {
+  it("does NOT advertise ids the upstream deprecated (410 ModelDeprecated / 400 isn't included in Go)", () => {
+    // Live probes through the gateway: longcat-2.5-free -> "Use longcat-2.5
+    // instead"; glm-5.2 -> "Use glm-5.3 instead"; longcat-2.0 -> "Use
+    // longcat-2.5 instead"; beam-free -> "Use beam-contributor instead";
+    // hy4-flash-free -> 400 "isn't included in OpenCode Go".
+    for (const retired of ["glm-5.2", "longcat-2.0", "longcat-2.5-free", "beam-free", "hy4-flash-free"]) {
       expect(
         (PROVIDER_MODELS["opencode-go"] || []).find((m) => m.id === retired),
         `opencode-go must not advertise retired id ${retired}`

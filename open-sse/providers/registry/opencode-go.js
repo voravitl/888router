@@ -76,7 +76,7 @@ const opencode_goConfig = {
     { id: "hy4", name: "Hy4", supportedFormats: ["openai"] },
     { id: "hy3", name: "Hy3", supportedFormats: ["openai"] },
     { id: "step-5-preview", name: "Step 5 Preview", supportedFormats: ["openai"] },
-    { id: "beam-free", name: "Beam Free", supportedFormats: ["openai"] },
+    { id: "beam-contributor", name: "Beam Contributor", supportedFormats: ["openai"] },
     { id: "iceman-contributor-free", name: "Iceman Contributor Free", supportedFormats: ["openai"] },
     { id: "minimax-m3", name: "MiniMax M3", supportedFormats: ["claude"] },
     { id: "minimax-m3.1-flash", name: "MiniMax M3.1 Flash", supportedFormats: ["openai"] },
@@ -90,7 +90,7 @@ const opencode_goConfig = {
     { id: "muse-spark-1.2-contributor", name: "Muse Spark 1.2 Contributor", supportedFormats: ["openai-responses"] },
     { id: "gemini-4-argon", name: "Gemini 4 Argon", supportedFormats: ["openai"] },
     { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", supportedFormats: ["claude"] },
-    { id: "hy4-flash-free", name: "Hy4 Flash Free", supportedFormats: ["openai"] },
+    { id: "hy4-flash", name: "Hy4 Flash", supportedFormats: ["openai"] },
     { id: "qwen4-max", name: "Qwen 4 Max", supportedFormats: ["openai"] },
   ],
 };

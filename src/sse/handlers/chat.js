@@ -16,6 +16,7 @@ import { cacheClaudeHeaders } from "open-sse/utils/claudeHeaderCache.js";
 import { getSettings, updateProviderConnection, getProviderConnections } from "@/lib/localDb";
 import { isAccountQualityFailure, updateHealthEma } from "open-sse/services/accountScoring.js";
 import { getModelInfo, getComboModels, applyThinkingSuffixToMembers } from "../services/model.js";
+import { resolveVirtualAutoCombo } from "open-sse/services/autoCombo/virtualFactory.js";
 import { ensureModelContextLoaded } from "../services/modelContext.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
 import { resolveUniversalToolsMode } from "open-sse/translator/concerns/universalToolPrompt.js";
@@ -156,10 +157,11 @@ export async function handleChat(request, clientRawRequest = null) {
   try {
     if (comboModels) {
       const members = applyThinkingSuffixToMembers(comboModels, thinkingSuffix);
-      // Check for combo-specific strategy first, fallback to global
+      // Check for combo-specific strategy first, then virtual auto-combo default, then global
       const comboStrategies = settings.comboStrategies || {};
       const comboSpecificStrategy = comboStrategies[comboName]?.fallbackStrategy;
-      const comboStrategy = normalizePersistedStrategy(comboSpecificStrategy || settings.comboStrategy || "fallback", comboName);
+      const virtualStrategy = comboName?.startsWith("auto/") ? (resolveVirtualAutoCombo(comboName)?.strategy || null) : null;
+      const comboStrategy = normalizePersistedStrategy(comboSpecificStrategy || virtualStrategy || settings.comboStrategy || "fallback", comboName);
 
       if (comboStrategy === "fusion") {
         log.info("CHAT", `Combo "${comboName}" with ${members.length} models (strategy: fusion)`);
@@ -237,10 +239,11 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         return errorResponse(HTTP_STATUS.BAD_REQUEST, `Combo nesting too deep (${modelStr})`);
       }
       const chatSettings = await getSettings();
-      // Check for combo-specific strategy first, fallback to global
+      // Check for combo-specific strategy first, then virtual auto-combo default, then global
       const comboStrategies = chatSettings.comboStrategies || {};
       const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
-      const comboStrategy = normalizePersistedStrategy(comboSpecificStrategy || chatSettings.comboStrategy || "fallback", modelStr);
+      const virtualStrategy = modelStr?.startsWith("auto/") ? (resolveVirtualAutoCombo(modelStr)?.strategy || null) : null;
+      const comboStrategy = normalizePersistedStrategy(comboSpecificStrategy || virtualStrategy || chatSettings.comboStrategy || "fallback", modelStr);
 
       if (comboStrategy === "fusion") {
         log.info("CHAT", `Combo "${modelStr}" with ${comboModels.length} models (strategy: fusion)`);

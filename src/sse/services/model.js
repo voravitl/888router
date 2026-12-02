@@ -123,6 +123,15 @@ export async function getComboModels(modelStr) {
     const { getScopedDynamicCapabilities } = await import(
       "open-sse/providers/capabilities.js"
     );
+    const {
+      OPENCODE_FREE_NOTRAIN_COMBO_NAMES,
+      ensureOpenCodeFreeNoTrainFresh,
+    } = await import("open-sse/services/opencodeFreeNoTrain.js");
+    if (OPENCODE_FREE_NOTRAIN_COMBO_NAMES.has(modelStr)) {
+      try {
+        await ensureOpenCodeFreeNoTrainFresh();
+      } catch {}
+    }
     setDynamicCapabilitiesHydrator(getScopedDynamicCapabilities);
     const virtual = resolveVirtualAutoCombo(modelStr);
     if (virtual && virtual.models && virtual.models.length > 0) {
@@ -164,6 +173,7 @@ export async function getComboModels(modelStr) {
         connections,
         syncedModels,
         activeProviders,
+        skipSyncedModelsCheck: Boolean(virtual.liveCatalog),
       });
     }
   }

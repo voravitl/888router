@@ -86,6 +86,12 @@ describe("auto/best-free-1m capabilities and active-provider member filtering", 
     expect(autoFree1m.comboMembers.some((id) => id.startsWith("opencode/"))).toBe(true);
     // With api-airforce/bazaarlink excluded, capabilities.maxOutput matches resolved max_tokens.
     expect(autoFree1m.capabilities.maxOutput).toBe(autoFree1m.max_tokens);
+    // Conservative member intersection preserves reasoning=true across live 1M members
+    // and excludes retired beam-free / opencode-go/hy4-flash-free.
+    expect(autoFree1m.capabilities.reasoning).toBe(true);
+    expect(autoFree1m.comboMembers).not.toContain("opencode/beam-free");
+    expect(autoFree1m.comboMembers).not.toContain("opencode-go/beam-free");
+    expect(autoFree1m.comboMembers).not.toContain("opencode-go/hy4-flash-free");
 
     const infoRes = await GET_INFO(new Request("http://localhost/v1/models/info?id=auto/best-free-1m"));
     expect(infoRes.status).toBe(200);
@@ -94,6 +100,28 @@ describe("auto/best-free-1m capabilities and active-provider member filtering", 
     expect(infoBody.comboMemberCount).toBe(autoFree1m.comboMemberCount);
     expect(infoBody.max_tokens).toBe(autoFree1m.max_tokens);
     expect(infoBody.capabilities.maxOutput).toBe(autoFree1m.max_tokens);
+    expect(infoBody.capabilities.reasoning).toBe(true);
+
+    // Verify auto/opencode-free-notrain and alias auto/opencode-go-free advertise
+    // verified no-training free models with reasoning=true.
+    const freeNoTrain = list.find((m) => m.id === "auto/opencode-free-notrain");
+    expect(freeNoTrain).toBeDefined();
+    expect(freeNoTrain.comboMembers).toEqual([
+      "opencode/hy4-flash-free",
+      "opencode/deepseek-v4.1-flash-free",
+    ]);
+    expect(freeNoTrain.capabilities.reasoning).toBe(true);
+
+    for (const aliasId of ["auto/opencode-free-notrain", "auto/opencode-go-free"]) {
+      const aliasInfo = await GET_INFO(new Request(`http://localhost/v1/models/info?id=${aliasId}`));
+      expect(aliasInfo.status).toBe(200);
+      const aliasBody = await aliasInfo.json();
+      expect(aliasBody.comboMembers).toEqual([
+        "opencode/hy4-flash-free",
+        "opencode/deepseek-v4.1-flash-free",
+      ]);
+      expect(aliasBody.capabilities.reasoning).toBe(true);
+    }
   });
 
   it("falls back to full catalog members when no active connections exist", async () => {

@@ -46,6 +46,9 @@ export function parseAutoSuffix(suffix) {
   if (suffix === "best-free-1m" || suffix === "free-1m" || suffix === "free:1m" || suffix === "best-free:1m") {
     return { valid: true, category: "chat", tier: "free", contextMin: 1000000 };
   }
+  if (suffix === "opencode-free-notrain" || suffix === "opencode-go-free" || suffix === "oc-free-notrain") {
+    return { valid: true, category: "chat", tier: "free", noTrain: true, providers: ["opencode-go", "opencode"] };
+  }
   if (suffix === "best-free" || suffix === "free") {
     return { valid: true, category: "chat", tier: "free" };
   }

@@ -66,9 +66,12 @@ describe("auto/* runtime active-provider filtering, dynamic bleed guard, and Ope
     expect(models.some((m) => m.startsWith("bazaarlink/"))).toBe(false);
     expect(models.some((m) => m.startsWith("api-airforce/"))).toBe(false);
 
-    // Connected + noAuth free providers remain
+    // Connected + noAuth free providers remain (opencode-go has no live 1M-free
+    // models after retiring beam-free/hy4-flash-free)
     expect(models.some((m) => m.startsWith("opencode/"))).toBe(true);
-    expect(models.some((m) => m.startsWith("opencode-go/"))).toBe(true);
+    expect(models).not.toContain("opencode/beam-free");
+    expect(models).not.toContain("opencode-go/beam-free");
+    expect(models).not.toContain("opencode-go/hy4-flash-free");
     expect(models).toContain("openrouter/nvidia/nemotron-3-super:free");
   });
 
@@ -132,12 +135,14 @@ describe("auto/* runtime active-provider filtering, dynamic bleed guard, and Ope
       { id: "conn-oc", provider: "opencode", isActive: true, apiKey: "sk-oc" },
     ]);
     mocks.getSyncedModelsMap.mockResolvedValue({
-      "conn-oc:beam-free": { status: "active", lastSyncedAt: "2026-11-27T00:00:00Z" },
+      "conn-oc:hy4-flash-free": { status: "active", lastSyncedAt: "2026-12-02T05:00:00Z" },
     });
 
     const models = await getComboModels("auto/best-free-1m");
     expect(models).not.toContain(`opencode/${ghostTag}`);
-    expect(models).toContain("opencode/beam-free");
+    expect(models).toContain("opencode/hy4-flash-free");
+    // Static registry models missing from an active sync snapshot are also dropped
+    expect(models).not.toContain("opencode/seaglass-alpha-free");
   });
 
   it("keeps dynamic-only members when the connection has synced nothing yet (cold cache)", async () => {

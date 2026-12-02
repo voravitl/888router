@@ -112,7 +112,7 @@ describe("Registry & Free Model Catalog EOL cleanup (2026-11-19)", () => {
     expect(new Set(modelIds)).toEqual(new Set(expectedLive));
   });
 
-  it("updates opencode free catalog to exact 10 live models", () => {
+  it("updates opencode free catalog to exact 9 live models", () => {
     const retired = [
       "glm-5.3-flash-free",
       "pulse-alpha-free",
@@ -120,12 +120,12 @@ describe("Registry & Free Model Catalog EOL cleanup (2026-11-19)", () => {
       "longcat-2.5-free",
       "inkling-2-small-free",
       "tidepool-alpha-free",
+      "beam-free",
     ];
     const expectedLive = [
       "nemotron-3.5-lightning-free",
       "nemotron-3.5-super-vl-free",
       "mimo-v2.6-flash-free",
-      "beam-free",
       "deepseek-v4.1-flash-free",
       "flint-40b-free",
       "big-pickle",
@@ -141,14 +141,15 @@ describe("Registry & Free Model Catalog EOL cleanup (2026-11-19)", () => {
       expect(regIds).not.toContain(id);
       expect(modelIds).not.toContain(id);
     }
-    expect(regIds).toHaveLength(10);
+    expect(regIds).toHaveLength(9);
     expect(new Set(regIds)).toEqual(new Set(expectedLive));
     expect(new Set(modelIds)).toEqual(new Set(expectedLive));
   });
 
-  it("adds hy4-flash-free and qwen4-max with openai supportedFormats to opencode-go, and drops retired longcat-2.5-free (410 live 2026-11-27)", () => {
+  it("includes live hy4-flash, beam-contributor, and qwen4-max with openai supportedFormats on opencode-go, and drops retired free ids", () => {
     const added = [
-      ["hy4-flash-free", "Hy4 Flash Free"],
+      ["hy4-flash", "Hy4 Flash"],
+      ["beam-contributor", "Beam Contributor"],
       ["qwen4-max", "Qwen 4 Max"],
     ];
 
@@ -159,9 +160,11 @@ describe("Registry & Free Model Catalog EOL cleanup (2026-11-19)", () => {
       expect(getModelSupportedFormats("opencode-go", id)).toEqual(["openai"]);
     }
 
-    expect(
-      opencodeGoRegistry.models.find((m) => m.id === "longcat-2.5-free"),
-      "opencode-go must not advertise retired longcat-2.5-free"
-    ).toBeUndefined();
+    for (const retiredId of ["longcat-2.5-free", "beam-free", "hy4-flash-free"]) {
+      expect(
+        opencodeGoRegistry.models.find((m) => m.id === retiredId),
+        `opencode-go must not advertise retired/non-Go id ${retiredId}`
+      ).toBeUndefined();
+    }
   });
 });

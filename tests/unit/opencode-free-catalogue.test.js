@@ -58,14 +58,15 @@ const DEAD = [
   "longcat-2.5-free",
   "inkling-2-small-free",
   "tidepool-alpha-free",
+  // Retired by 2026-12-02 (removed from live /zen/v1/models):
+  "beam-free",
 ];
 
-// Verified serving on 2026-11-27 against live /zen/v1/models.
+// Verified serving on 2026-12-02 against live /zen/v1/models.
 const ALIVE = [
   "nemotron-3.5-lightning-free",       // 200
   "mimo-v2.6-flash-free",              // 200
   "big-pickle",                        // 200
-  "beam-free",                         // 200
   "deepseek-v4.1-flash-free",          // 200
   "nemotron-3.5-super-vl-free",        // 200
   "flint-40b-free",                    // 200
