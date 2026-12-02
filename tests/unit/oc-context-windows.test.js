@@ -15,7 +15,6 @@ const EXPECTED = {
   "nemotron-3.5-lightning-free":{ contextWindow: 262144,  maxOutput: 262144, vision: false },
   "nemotron-3.5-super-vl-free": { contextWindow: 1048576, maxOutput: 131072, vision: true },
   "mimo-v2.6-flash-free":       { contextWindow: 200000,  maxOutput: 32000,  vision: true },
-  "beam-free":                  { contextWindow: 1048576, maxOutput: 131072, vision: false },
   "deepseek-v4.1-flash-free":   { contextWindow: 200000,  maxOutput: 32000,  vision: false },
   "flint-40b-free":             { contextWindow: 262144,  maxOutput: 65536,  vision: false },
   "big-pickle":                 { contextWindow: 200000,  maxOutput: 64000,  vision: false },

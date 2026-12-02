@@ -8,6 +8,10 @@ import {
 } from "../../providers/capabilities.js";
 import { FREE_MODEL_BUDGETS } from "../../config/freeModelCatalog.js";
 import { PROVIDERS } from "../../config/providers.js";
+import {
+  getOpenCodeFreeNoTrainSnapshot,
+  getFallbackOpenCodeFreeNoTrainModels,
+} from "../opencodeFreeNoTrain.js";
 
 // Free model set for fast lookup
 const FREE_MODEL_KEYS = new Set(
@@ -73,9 +77,11 @@ const EXCLUDED_FREE_CANDIDATES = new Set([
   "opencode/pulse-alpha-free",
   "opencode/crouton-alpha-free",
   "opencode/minimax-m3.1-flash-free",
-  // Retired OpenCode Go free ID (410 ModelDeprecated, live 2026-11-27) that
-  // may persist in stale kv modelCapabilities rows
+  "opencode/beam-free",
+  // Retired / unavailable OpenCode Go free IDs (410 ModelDeprecated / 400 isn't included in Go)
   "opencode-go/longcat-2.5-free",
+  "opencode-go/beam-free",
+  "opencode-go/hy4-flash-free",
 ]);
 
 /**
@@ -205,6 +211,25 @@ export function resolveVirtualAutoCombo(modelStr, options = {}) {
   const freeOnly = requestedTier === "free" || requestedTier === "cheap";
   const contextMin = parsed.contextMin || (suffix.includes("1m") ? 1000000 : null);
   const strategy = parsed.strategy || (requestedTier === "fast" ? "p2c" : requestedTier === "free" ? "reset-aware" : "cache-optimized");
+
+  if (parsed.noTrain && Array.isArray(parsed.providers)) {
+    const liveSnapshot = getOpenCodeFreeNoTrainSnapshot();
+    const allowedProviders = new Set(parsed.providers);
+    const rawModels = Array.isArray(liveSnapshot)
+      ? liveSnapshot
+      : getFallbackOpenCodeFreeNoTrainModels();
+    const models = rawModels.filter((ref) => {
+      const slash = typeof ref === "string" ? ref.indexOf("/") : -1;
+      return slash > 0 && allowedProviders.has(ref.slice(0, slash));
+    });
+    if (models.length === 0) return null;
+    return {
+      name: modelStr,
+      strategy,
+      liveCatalog: Array.isArray(liveSnapshot),
+      models,
+    };
+  }
 
   // Collect all known models across providers
   const candidates = [];
@@ -445,11 +470,18 @@ export function resolveVirtualAutoCombo(modelStr, options = {}) {
 
 /**
  * Filter virtual auto-combo candidate IDs to active providers and drop
- * dynamic-only models that are marked stale in syncedModels on active connections.
+ * models (static or dynamic) that are missing or marked stale in syncedModels
+ * once an active connection for that provider has a populated sync snapshot.
  */
 export function filterAutoComboModelsByRuntime(
   memberIds,
-  { connections = [], syncedModels = {}, activeProviders = null } = {}
+  {
+    connections = [],
+    syncedModels = {},
+    activeProviders = null,
+    allowEmpty = false,
+    skipSyncedModelsCheck = false,
+  } = {}
 ) {
   if (!Array.isArray(memberIds) || memberIds.length === 0) return [];
   const activeConns = Array.isArray(connections)
@@ -465,35 +497,43 @@ export function filterAutoComboModelsByRuntime(
       if (slash <= 0) return true;
       return activeProviders.has(ref.slice(0, slash));
     });
-    if (byProvider.length > 0) filtered = byProvider;
+    if (allowEmpty || byProvider.length > 0) filtered = byProvider;
   }
 
-  if (syncedModels && typeof syncedModels === "object" && Object.keys(syncedModels).length > 0) {
+  if (
+    !skipSyncedModelsCheck &&
+    syncedModels &&
+    typeof syncedModels === "object" &&
+    Object.keys(syncedModels).length > 0
+  ) {
     const activeConnIdsByProvider = new Map();
     for (const c of activeConns) {
       if (!activeConnIdsByProvider.has(c.provider)) activeConnIdsByProvider.set(c.provider, []);
       activeConnIdsByProvider.get(c.provider).push(c.id);
     }
-    // Which connections have synced at least one model? Used to decide whether
-    // an unrecorded dynamic id is "unknown" or just "cold cache". One pass, not
-    // one per candidate.
+    // Which connections have synced entries (and specifically at least one active
+    // model)? Used to decide whether an unrecorded id was dropped upstream vs.
+    // a cold/partial cache. One pass.
     const syncedConnIds = new Set();
-    for (const key of Object.keys(syncedModels)) {
+    const activeSyncedConnIds = new Set();
+    for (const [key, entry] of Object.entries(syncedModels)) {
       const colon = key.indexOf(":");
-      if (colon > 0) syncedConnIds.add(key.slice(0, colon));
+      if (colon > 0) {
+        const connId = key.slice(0, colon);
+        syncedConnIds.add(connId);
+        if (entry?.status === "active") activeSyncedConnIds.add(connId);
+      }
     }
+    const explicitlyStale = new Set();
     const withoutStale = filtered.filter((ref) => {
       const slash = typeof ref === "string" ? ref.indexOf("/") : -1;
       if (slash <= 0) return true;
       const providerId = ref.slice(0, slash);
       const modelId = ref.slice(slash + 1);
       const staticModels = PROVIDERS[providerId]?.models;
-      if (
+      const isStaticModel =
         Array.isArray(staticModels) &&
-        staticModels.some((m) => (typeof m === "string" ? m : m?.id) === modelId)
-      ) {
-        return true;
-      }
+        staticModels.some((m) => (typeof m === "string" ? m : m?.id) === modelId);
       const connIds = activeConnIdsByProvider.get(providerId) || [];
       if (connIds.length === 0) return true;
       let sawStale = false;
@@ -505,16 +545,24 @@ export function filterAutoComboModelsByRuntime(
         if (entry.status === "active") return true;
         if (entry.status === "stale") sawStale = true;
       }
-      if (sawStale) return false;
-      // Dynamic-only id with NO sync record on any active connection: the
-      // cache never saw it served, so it is unknown, not live. Keeping it made
-      // auto/best-free-1m advertise ids upstream answers "Model is unavailable"
-      // (opencode space-bunny-free / fledge-alpha-free). A connection that has
-      // synced nothing at all keeps its members (fail-open on cold cache).
+      if (sawStale) {
+        explicitlyStale.add(ref);
+        return false;
+      }
       if (sawEntry) return true;
+      // If an active connection has an active synced snapshot, any unrecorded
+      // model (static OR dynamic) was absent from upstream's live list and is
+      // dropped. For dynamic-only models, any sync activity suffices.
+      if (isStaticModel) {
+        return !connIds.some((connId) => activeSyncedConnIds.has(connId));
+      }
       return !connIds.some((connId) => syncedConnIds.has(connId));
     });
-    if (withoutStale.length > 0) filtered = withoutStale;
+    if (allowEmpty || withoutStale.length > 0) {
+      filtered = withoutStale;
+    } else if (explicitlyStale.size > 0) {
+      filtered = filtered.filter((ref) => !explicitlyStale.has(ref));
+    }
   }
 
   return filtered;

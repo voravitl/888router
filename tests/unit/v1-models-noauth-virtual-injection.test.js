@@ -78,7 +78,7 @@ describe("/v1/models noAuth virtual connection injection (#377)", { timeout: 300
 
     const ids = await listModelIds();
     expect(ids.filter((id) => id.startsWith("oc/")).length).toBeGreaterThan(0);
-    expect(ids).toContain("oc/beam-free");
+    expect(ids).toContain("oc/hy4-flash-free");
   });
 
   it("does not duplicate opencode when a real opencode connection exists", async () => {
@@ -87,7 +87,7 @@ describe("/v1/models noAuth virtual connection injection (#377)", { timeout: 300
     ]);
 
     const ids = await listModelIds();
-    expect(ids.filter((id) => id === "oc/beam-free").length).toBe(1);
+    expect(ids.filter((id) => id === "oc/hy4-flash-free").length).toBe(1);
   });
 
   it("does not inject keyed public gateways (openrouter) without a connection", async () => {

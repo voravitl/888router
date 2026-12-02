@@ -559,8 +559,9 @@ export const PROVIDER_CAPABILITIES = {
     // https://opencode.ai/zen/go/v1/models, values from the `limit` block).
     "kimi-k3.1-pro":        { vision: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 131072 },
     "step-5-preview":       { vision: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: true,  contextWindow: 1000000, maxOutput: 65536 },
-    "beam-free":            { vision: false, reasoning: true, thinkingFormat: "openai-low-high-max", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 131072 },
+    "beam-contributor":       { vision: false, reasoning: true, thinkingFormat: "openai-low-high-max", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 131072 },
     "iceman-contributor-free": { vision: false, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: true, contextWindow: 262144, maxOutput: 131072 },
+    "hy4-flash":              { vision: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: true, contextWindow: 1048576, maxOutput: 65536 },
     "minimax-m3.1-flash":   { vision: true, videoInput: true, reasoning: true, thinkingFormat: "openai-low-high-max", thinkingCanDisable: false, contextWindow: 1000000, maxOutput: 512000 },
     "gemini-4-argon":       { vision: true, audioInput: true, videoInput: true, reasoning: true, thinkingFormat: "gemini-level", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 65536 },
     "claude-haiku-5-5":     { vision: true, pdf: true, reasoning: true, thinkingFormat: "claude-adaptive", thinkingCanDisable: true, contextWindow: 1000000, maxOutput: 128000 },

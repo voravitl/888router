@@ -25,6 +25,8 @@ const PERMANENT = [
   // 400 / ModelProtocolUnsupported: same class — the model cannot serve this
   // endpoint, the relay can. Matched on text, never on the bare 400 status.
   '{"type":"error","error":{"type":"ModelProtocolUnsupported","message":"Model does not support this protocol."}}',
+  "Model hy4-flash-free isn't included in OpenCode Go. See the models it includes at https://opencode.ai/console/go.",
+  "Model custom-foo is not included in OpenCode Go.",
 ];
 
 const REQUEST_SCOPED = [

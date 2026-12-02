@@ -9,6 +9,7 @@ import {
 import { getProviderConnections, getCombos, getCustomModels, getModelAliases } from "@/lib/localDb";
 import { AUTO_COMBO_TEMPLATES } from "open-sse/services/autoCombo/builtinCatalog.js";
 import { resolveVirtualAutoCombo, filterAutoComboModelsByRuntime } from "open-sse/services/autoCombo/virtualFactory.js";
+import { ensureOpenCodeFreeNoTrainFresh } from "open-sse/services/opencodeFreeNoTrain.js";
 import { getAllModelDynamicCapabilities } from "@/lib/db";
 import { registerDynamicCapabilitiesScoped } from "open-sse/providers/capabilities.js";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
@@ -352,6 +353,29 @@ export function resolveComboMaxOutput(combo) {
   return min === Infinity ? undefined : min;
 }
 
+const COMBO_INTERSECT_CAP_FLAGS = ["vision", "pdf", "audioInput", "videoInput", "reasoning", "search"];
+
+/**
+ * Compute conservative capability intersection across catalog-known LLM combo members.
+ * Unknown members are skipped so they never fabricate default capability flags.
+ */
+export function resolveComboCapabilities(combo) {
+  if (!combo || (combo?.kind ?? LLM_KIND) !== LLM_KIND) return {};
+  if (!Array.isArray(combo?.models) || combo.models.length === 0) return {};
+  const knownCaps = [];
+  for (const ref of combo.models) {
+    const parsed = parseComboModelRef(ref);
+    if (!parsed || !resolveKnownContextWindow(parsed.providerId, parsed.modelId)) continue;
+    knownCaps.push(getCapabilitiesForModel(parsed.providerId, parsed.modelId));
+  }
+  if (knownCaps.length === 0) return {};
+  const out = {};
+  for (const flag of COMBO_INTERSECT_CAP_FLAGS) {
+    out[flag] = knownCaps.every((c) => c?.[flag] === true);
+  }
+  return out;
+}
+
 /** Collect active canonical provider IDs and aliases (including noAuth+hasFree when DB has connections). */
 export function collectActiveProviders(connections = []) {
   const active = new Set();
@@ -395,8 +419,10 @@ export function applyComboContextFields(entry, combo) {
   const existing = (typeof entry.capabilities === "object" && entry.capabilities !== null)
     ? entry.capabilities
     : {};
+  const memberCaps = resolveComboCapabilities(combo);
   entry.capabilities = {
     ...DEFAULT_CAPABILITIES,
+    ...memberCaps,
     ...(comboContextWindow ? { contextWindow: comboContextWindow } : {}),
     ...(maxOut ? { maxOutput: maxOut } : {}),
     ...existing,
@@ -711,6 +737,9 @@ export async function buildModelsList(kindFilter) {
   // the OpenAI /v1/models side. Review #320: never lose virtual combos to early return.
   const shouldIncludeLlm = !kindFilter || kindFilter.includes("all") || kindFilter.includes("llm");
   if (shouldIncludeLlm) {
+    try {
+      await ensureOpenCodeFreeNoTrainFresh();
+    } catch {}
     const activeProviders = collectActiveProviders(connections);
     let syncedModels = {};
     if (connections.length > 0) {
@@ -730,6 +759,7 @@ export async function buildModelsList(kindFilter) {
         connections,
         syncedModels,
         activeProviders,
+        skipSyncedModelsCheck: Boolean(virtual?.liveCatalog),
       });
       const entry = {
         id: tpl.name,

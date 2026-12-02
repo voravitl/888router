@@ -87,6 +87,11 @@ export async function runModelSyncTick({ reason = "scheduled" } = {}) {
         });
       }
     }
+
+    try {
+      const { ensureOpenCodeFreeNoTrainFresh } = await import("open-sse/services/opencodeFreeNoTrain.js");
+      await ensureOpenCodeFreeNoTrainFresh({ force: true });
+    } catch {}
   } catch (error) {
     console.warn("[ModelSync] tick error:", error?.message || error);
   } finally {

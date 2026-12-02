@@ -61,13 +61,14 @@ const opencodeConfig = {
   // Retired by 2026-11-27 (410/400 in live gateway + removed from live /zen/v1/models):
   //   longcat-2.5-free, inkling-2-small-free, tidepool-alpha-free.
   //   Added live 1M model: seaglass-alpha-free.
+  // Retired by 2026-12-02 (removed from live /zen/v1/models):
+  //   beam-free.
   // The paid tier (registry/opencode-go.js) is a DIFFERENT upstream and keeps
   // its own catalogue; the two must not be pruned together.
   models: [
     { id: "nemotron-3.5-lightning-free", name: "nemotron-3.5-lightning-free" },
     { id: "nemotron-3.5-super-vl-free", name: "nemotron-3.5-super-vl-free" },
     { id: "mimo-v2.6-flash-free", name: "mimo-v2.6-flash-free" },
-    { id: "beam-free", name: "beam-free" },
     { id: "deepseek-v4.1-flash-free", name: "deepseek-v4.1-flash-free" },
     { id: "flint-40b-free", name: "flint-40b-free" },
     { id: "big-pickle", name: "big-pickle" },

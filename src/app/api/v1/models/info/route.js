@@ -4,6 +4,10 @@ import { getModelKind } from "@/shared/constants/models";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getComboByName, getProviderConnections } from "@/lib/localDb";
 import { resolveVirtualAutoCombo, filterAutoComboModelsByRuntime } from "open-sse/services/autoCombo/virtualFactory.js";
+import {
+  OPENCODE_FREE_NOTRAIN_COMBO_NAMES,
+  ensureOpenCodeFreeNoTrainFresh,
+} from "open-sse/services/opencodeFreeNoTrain.js";
 import { applyComboContextFields, collectActiveProviders } from "../route.js";
 import {
   getAllModelDynamicCapabilities,
@@ -130,6 +134,11 @@ async function lookup(fullId, requestedKind) {
 
   if (fullId.startsWith("auto/")) {
     try {
+      if (OPENCODE_FREE_NOTRAIN_COMBO_NAMES.has(fullId)) {
+        try {
+          await ensureOpenCodeFreeNoTrainFresh();
+        } catch {}
+      }
       const virtual = resolveVirtualAutoCombo(fullId);
       if (virtual) {
         const memberIds = (virtual?.models || []).map((m) => (typeof m === "string" ? m : m?.id || "")).filter(Boolean);
@@ -148,6 +157,7 @@ async function lookup(fullId, requestedKind) {
           connections,
           syncedModels,
           activeProviders: collectActiveProviders(connections),
+          skipSyncedModelsCheck: Boolean(virtual?.liveCatalog),
         });
         const out = {
           id: fullId,

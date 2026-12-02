@@ -1,3 +1,19 @@
+# v0.15.291 (2026-12-02)
+
+## Fix `auto/best-free-1m` Bugs & Add Live `auto/opencode-free-notrain` Combo
+- **Retired OpenCode IDs removed & runtime stale/unsynced pruning enforced for static models (`open-sse/providers/registry/opencode.js`, `open-sse/providers/registry/opencode-go.js`, `open-sse/services/autoCombo/virtualFactory.js`)**:
+  - Removed retired `beam-free` from `opencode` and retired/non-Go `beam-free` / `hy4-flash-free` from `opencode-go` (replaced by live `hy4-flash` and `beam-contributor`), plus blocked all three in `EXCLUDED_FREE_CANDIDATES`.
+  - Fixed `filterAutoComboModelsByRuntime` so static registry models are no longer exempted from active `syncedModels` checks once a provider connection has synced a live snapshot (`activeSyncedConnIds`).
+- **Classify `"isn't included in"` / `"is not included in"` as permanent model error (`open-sse/config/errorConfig.js`)**:
+  - Added both substrings with `modelError: true, permanentModelError: true` so tier-mismatch 400 errors immediately skip to the next combo member instead of locking the `opencode-go` account for 30s.
+- **Propagate virtual auto-combo built-in strategy (`src/sse/handlers/chat.js`)**:
+  - Both `handleChat` and `handleSingleModelChat` now resolve virtual auto-combo default strategies (such as `reset-aware` on `auto/best-free-1m` and `auto/opencode-free-notrain`, and `p2c` on `auto/best-fast`) ahead of the global fallback while preserving explicit per-combo `settings.comboStrategies` overrides.
+- **Accurate combo capabilities in `/v1/models` & `/v1/models/info` (`src/app/api/v1/models/route.js`)**:
+  - Added `resolveComboCapabilities(combo)` in `applyComboContextFields` to compute the conservative boolean capability intersection across catalog-known LLM combo members, advertising `reasoning: true` when all live members support reasoning.
+- **Live zero-training free OpenCode combo `auto/opencode-free-notrain` (`open-sse/services/opencodeFreeNoTrain.js`, `builtinCatalog.js`, `suffixComposition.js`, `src/sse/services/model.js`, `src/shared/services/modelSyncScheduler.js`)**:
+  - Added `auto/opencode-free-notrain` (aliases `auto/opencode-go-free`, `auto/oc-free-notrain`), continuously refreshed (5-min TTL + model-sync tick) from live `opencode.ai/inference/go/v1/models` and `opencode.ai/zen/v1/models`.
+  - Strictly excludes contributor/training models (`go.training !== false` / `contributor` IDs / non-ZDR feedback Zen free models) while retaining `opencode/hy4-flash-free` (1M ZDR) and `opencode/deepseek-v4.1-flash-free` (200K ZDR) and auto-discovering any future $0 non-training OpenCode Go models.
+
 # v0.15.290 (2026-12-02)
 
 ## Fix: Empty 200 Tool-Shim Streams, 1-Model Cooldowns, `[400003]` Context Locks, `noauth` 429 Blocks & Loop Breaker Retries
