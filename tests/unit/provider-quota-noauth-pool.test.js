@@ -37,8 +37,8 @@ vi.mock("@/lib/network/connectionProxy", () => ({
   resolveConnectionProxyConfig: mocks.resolveConnectionProxyConfig,
 }));
 
-const { getProviderCredentials } = await import("../../src/sse/services/auth.js");
-const { handleProviderQuotaError, isPairBlocked, __resetProviderQuotaCache } =
+const { getProviderCredentials, markAccountUnavailable } = await import("../../src/sse/services/auth.js");
+const { handleProviderQuotaError, __resetProviderQuotaCache } =
   await import("../../src/sse/services/providerQuota.js");
 
 const MODEL = "muse-spark-1.3-contributor-free";
@@ -86,5 +86,87 @@ describe("noAuth pool picker honors the strike breaker", () => {
     expect(creds?.retryAfter).toBeTruthy();
     // The break must be the 5m strike-only window, not the generic 5s park.
     expect(new Date(creds.retryAfter).getTime() - Date.now()).toBeGreaterThan(4 * 60_000);
+  });
+
+  it("blocks direct noauth when proxyPools is empty after 3x 429 strikes (exclude empty)", async () => {
+    mocks.getProxyPools.mockResolvedValueOnce([]);
+
+    await handleProviderQuotaError("opencode", "noauth", 429, MODEL, "public", {});
+    await handleProviderQuotaError("opencode", "noauth", 429, MODEL, "public", {});
+    const block = await handleProviderQuotaError("opencode", "noauth", 429, MODEL, "public", {});
+    expect(block).not.toBeNull();
+
+    const creds = await getProviderCredentials("opencode", null, MODEL);
+    expect(creds?.allRateLimited).toBe(true);
+    expect(creds?.lastErrorCode).toBe(429);
+    expect(creds?.retryAfter).toBe(new Date(block).toISOString());
+    expect(new Date(creds.retryAfter).getTime() - Date.now()).toBeGreaterThan(4 * 60_000);
+
+    // Sibling model on direct noauth stays usable.
+    mocks.getProxyPools.mockResolvedValueOnce([]);
+    const sibling = await getProviderCredentials("opencode", null, "space-bunny-free");
+    expect(sibling?.connectionId).toBe("noauth");
+    expect(sibling?.allRateLimited).toBeUndefined();
+  });
+
+  it("returns allRateLimited when proxyPools is empty and excludeSet is non-empty (e.g. BYOK excluded)", async () => {
+    mocks.getProxyPools.mockResolvedValueOnce([]);
+
+    await handleProviderQuotaError("opencode", "noauth", 429, MODEL, "public", {});
+    await handleProviderQuotaError("opencode", "noauth", 429, MODEL, "public", {});
+    const block = await handleProviderQuotaError("opencode", "noauth", 429, MODEL, "public", {});
+
+    const creds = await getProviderCredentials("opencode", new Set(["conn-byok-1"]), MODEL);
+    expect(creds?.allRateLimited).toBe(true);
+    expect(creds?.lastErrorCode).toBe(429);
+    expect(creds?.retryAfter).toBe(new Date(block).toISOString());
+  });
+
+  it("blocks __direct__ strategy when bare noauth is strike-blocked", async () => {
+    mocks.getSettings.mockResolvedValue({
+      providerStrategies: { opencode: { proxyPoolId: "__direct__" } },
+      fallbackStrategy: "fill-first",
+    });
+
+    await handleProviderQuotaError("opencode", "noauth", 429, MODEL, "public", {});
+    await handleProviderQuotaError("opencode", "noauth", 429, MODEL, "public", {});
+    const block = await handleProviderQuotaError("opencode", "noauth", 429, MODEL, "public", {});
+
+    const creds = await getProviderCredentials("opencode", null, MODEL);
+    expect(creds?.allRateLimited).toBe(true);
+    expect(creds?.lastErrorCode).toBe(429);
+    expect(creds?.retryAfter).toBe(new Date(block).toISOString());
+  });
+
+  it("FreeUsageLimitError without Retry-After parks pool for 60s rule parkMs, while explicit Retry-After still wins when longer", async () => {
+    const pool = { id: "pool-a", isActive: true, testStatus: "active" };
+    mocks.getProxyPoolById.mockResolvedValue(pool);
+
+    const beforeNoHeader = Date.now();
+    await markAccountUnavailable(
+      "noauth:pool-a",
+      429,
+      '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached."}}',
+      "opencode",
+      MODEL,
+    );
+    expect(mocks.updateProxyPool).toHaveBeenCalledTimes(1);
+    const noHeaderUntil = new Date(mocks.updateProxyPool.mock.calls[0][1].providerParks.opencode.models[MODEL].until).getTime();
+    expect(noHeaderUntil - beforeNoHeader).toBeGreaterThanOrEqual(55_000);
+
+    mocks.updateProxyPool.mockClear();
+    const resetsAtMs = Date.now() + 10 * 60_000;
+    const beforeWithHeader = Date.now();
+    await markAccountUnavailable(
+      "noauth:pool-a",
+      429,
+      '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached."}}',
+      "opencode",
+      MODEL,
+      resetsAtMs,
+    );
+    expect(mocks.updateProxyPool).toHaveBeenCalledTimes(1);
+    const withHeaderUntil = new Date(mocks.updateProxyPool.mock.calls[0][1].providerParks.opencode.models[MODEL].until).getTime();
+    expect(withHeaderUntil - beforeWithHeader).toBeGreaterThanOrEqual(9 * 60_000);
   });
 });

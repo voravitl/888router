@@ -161,6 +161,8 @@ export const ERROR_RULES = [
   { text: "exceed context limit", modelError: true },
   { text: "exceeds the context", modelError: true },
   { text: "exceeds the model context", modelError: true },
+  { text: "exceed the model context", modelError: true },
+  { text: "[400003]", modelError: true },
   { text: "prompt is too long", modelError: true },
   { text: "input is too long", modelError: true },
   { text: "output_limit_exceeded", modelError: true },
@@ -183,7 +185,9 @@ export const ERROR_RULES = [
   // on to other providers instead of burning all retries on opencode.
   // MUST stay ABOVE "rate limit" below — the error text "FreeUsageLimitError:
   // Rate limit exceeded" also matches the generic rule.
-  { text: "freeusagelimiterror",         cooldownMs: COOLDOWN.short },
+  // Keep cooldownMs short for intra-request hops while setting parkMs = 60s
+  // so missing-Retry-After 429s do not advertise a 5s/0s retry storm window.
+  { text: "freeusagelimiterror",         cooldownMs: COOLDOWN.short, parkMs: 60 * 1000 },
   { text: "validation_required",         cooldownMs: COOLDOWN.short, parkMs: ACCOUNT_VALIDATION_PARK_MS, parkScope: "provider" },
   { text: "verify your account",         cooldownMs: COOLDOWN.short, parkMs: ACCOUNT_VALIDATION_PARK_MS, parkScope: "provider" },
   { text: "account has been disabled",   cooldownMs: COOLDOWN.short, parkMs: ACCOUNT_VALIDATION_PARK_MS, parkScope: "provider" },

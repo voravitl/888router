@@ -4,6 +4,7 @@ import { extractClientSessionId } from "./sessionManager.js";
 export const IDENTICAL_TOOL_STREAK = 5;
 export const IDENTICAL_ERROR_STREAK = 4;
 export const SESSION_BURST_THRESHOLD = 6;
+export const LOOP_BREAKER_TRANSIENT_STATUSES = new Set([429, 502, 503, 504]);
 const BURST_WINDOW_MS = 5 * 60 * 1000;
 const MAX_BURST_ENTRIES = 1000;
 
@@ -180,6 +181,23 @@ function sha16(text) {
   return crypto.createHash("sha256").update(text).digest("hex").slice(0, 16);
 }
 
+function computeBurstContext(body, headers, items, sawToolActivity) {
+  const sessionKey = extractClientSessionId(headers, body, "");
+  if (!sessionKey || (!sawToolActivity && items.length <= 2)) return null;
+  const tailSlice = items.slice(-3).map((item) => {
+    const callSig = extractToolCallsSignature(item);
+    if (callSig) return `call:${callSig}`;
+    const { hasToolResult, errors } = extractToolErrorSignatures(item);
+    if (hasToolResult) return `res:${errors.join("|") || flattenText(item.content ?? item.output).slice(0, 120)}`;
+    return `${item.role || item.type || "msg"}:${flattenText(item.content ?? item.output).slice(0, 120)}`;
+  }).join("||");
+
+  return {
+    sessionKey,
+    burstSig: sha16(`${body.model || ""}|${tailSlice}`),
+  };
+}
+
 /**
  * Inspect a request before upstream dispatch to catch runaway agent loops
  * without mutating the request body or breaking prompt caching.
@@ -273,17 +291,9 @@ export function detectRunawayLoop({ body, headers, now = Date.now() } = {}) {
 
   // Layer 2: Cross-request rapid identical burst within an explicit session
   // containing tool history or multi-turn depth (avoids tripping short health pings).
-  const sessionKey = extractClientSessionId(headers, body, "");
-  if (sessionKey && (sawToolActivity || items.length > 2)) {
-    const tailSlice = items.slice(-3).map((item) => {
-      const callSig = extractToolCallsSignature(item);
-      if (callSig) return `call:${callSig}`;
-      const { hasToolResult, errors } = extractToolErrorSignatures(item);
-      if (hasToolResult) return `res:${errors.join("|") || flattenText(item.content ?? item.output).slice(0, 120)}`;
-      return `${item.role || item.type || "msg"}:${flattenText(item.content ?? item.output).slice(0, 120)}`;
-    }).join("||");
-
-    const burstSig = sha16(`${body.model || ""}|${tailSlice}`);
+  const burstCtx = computeBurstContext(body, headers, items, sawToolActivity);
+  if (burstCtx) {
+    const { sessionKey, burstSig } = burstCtx;
     const entry = burstStore.get(sessionKey);
 
     if (entry && now - entry.lastSeenAt <= BURST_WINDOW_MS && entry.sig === burstSig) {
@@ -309,9 +319,38 @@ export function detectRunawayLoop({ body, headers, now = Date.now() } = {}) {
       }
       burstStore.set(sessionKey, { sig: burstSig, count: 1, lastSeenAt: now });
     }
+    return { tripped: false, burstRef: { sessionKey, sig: burstSig } };
   }
 
   return { tripped: false };
+}
+
+/**
+ * Returns true if the HTTP status reflects a transient upstream/gateway failure
+ * (429/502/503/504) whose client retries must not count toward session_burst_loop.
+ */
+export function isLoopBreakerTransientStatus(status) {
+  return LOOP_BREAKER_TRANSIENT_STATUSES.has(Number(status));
+}
+
+/**
+ * Undo a prior burst increment when the dispatched request failed due to a
+ * transient gateway/upstream error, preventing retries from tripping 400.
+ */
+export function rollbackLoopBreakerBurst(verdictOrRef) {
+  const ref = verdictOrRef?.burstRef || verdictOrRef;
+  const sessionKey = ref?.sessionKey;
+  const sig = ref?.sig;
+  if (!sessionKey || !sig) return false;
+  const entry = burstStore.get(sessionKey);
+  if (!entry || entry.sig !== sig) return false;
+  if (entry.count <= 1) {
+    burstStore.delete(sessionKey);
+  } else {
+    entry.count -= 1;
+    burstStore.set(sessionKey, entry);
+  }
+  return true;
 }
 
 export function buildLoopBreakerErrorResponse(verdict, sourceFormat = "openai") {

@@ -1,8 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+const fallbackHooks = vi.hoisted(() => ({
+  customCheck: null,
+}));
+
 // --- Mocks for combo.js dependencies ---
 vi.mock("open-sse/services/accountFallback.js", () => ({
   checkFallbackError: vi.fn((status, errorText, backoffLevel = 0) => {
+    if (fallbackHooks.customCheck) {
+      const override = fallbackHooks.customCheck(status, errorText, backoffLevel);
+      if (override) return override;
+    }
     const lower = String(errorText || "").toLowerCase();
     // 429 or quota-text → backoff (shouldFallback)
     if (status === 429 || /rate.?limit|quota|usage.?limit|too many requests/.test(lower)) {
@@ -15,7 +23,11 @@ vi.mock("open-sse/services/accountFallback.js", () => ({
     // default transient
     return { shouldFallback: true, cooldownMs: 1000 };
   }),
-  formatRetryAfter: vi.fn((iso) => `~${Math.round((new Date(iso).getTime() - Date.now()) / 1000)}s`),
+  formatRetryAfter: vi.fn((iso) => {
+    const diffMs = new Date(iso).getTime() - Date.now();
+    if (diffMs <= 0) return "reset after 0s";
+    return `reset after ${Math.ceil(diffMs / 1000)}s`;
+  }),
   getUnavailableUntil: vi.fn((cooldownMs) => new Date(Date.now() + cooldownMs).toISOString()),
 }));
 
@@ -47,9 +59,11 @@ vi.mock("open-sse/config/runtimeConfig.js", async (importOriginal) => ({
 const {
   handleComboChat,
   markComboHeadTimeout,
+  getComboHeadTimeoutCooldown,
   clearComboHeadTimeoutCooldown,
   clearComboKnownUnavailable,
 } = await import("../../open-sse/services/combo.js");
+const { unavailableResponse } = await import("open-sse/utils/error.js");
 
 // A failed candidate response, optionally carrying the Retry-After header that
 // unavailableResponse() (open-sse/utils/error.js) emits for "pool parked /
@@ -184,5 +198,100 @@ describe("combo all-failed Retry-After with real Response objects (#517)", () =>
 
     expect(result.status).toBe(502);
     expect(result.headers.get("Retry-After")).toBeNull();
+  });
+});
+
+describe("Cluster 1 & 2 combo cooldown, retry-after, and context regex invariants", () => {
+  beforeEach(() => {
+    clearComboHeadTimeoutCooldown();
+    clearComboKnownUnavailable();
+    fallbackHooks.customCheck = null;
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    fallbackHooks.customCheck = null;
+    clearComboHeadTimeoutCooldown();
+    clearComboKnownUnavailable();
+  });
+
+  it("1-model combo returning empty 200 SSE twice in a row does NOT self-park on stream-head timeout cooldown", async () => {
+    const makeEmptySse = () => new Response(
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { "Content-Type": "text/event-stream" } }
+    );
+
+    const first = await runCombo(["oc/hy4-flash-free"], makeEmptySse);
+    expect(first.result.status).toBe(502);
+    expect(first.handleSingleModel).toHaveBeenCalledTimes(1);
+    expect(getComboHeadTimeoutCooldown("oc/hy4-flash-free")).toBe(0);
+
+    const second = await runCombo(["oc/hy4-flash-free"], makeEmptySse);
+    expect(second.result.status).toBe(502);
+    expect(second.handleSingleModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("never emits 'reset after 0s' when earliestRetryAfter elapsed during a second candidate attempt", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-02T10:00:00.000Z"));
+    fallbackHooks.customCheck = (status) => {
+      if (status === 429) return { shouldFallback: true, cooldownMs: 5000 };
+      return null;
+    };
+
+    const handleSingleModel = vi.fn(async (_body, modelStr) => {
+      if (modelStr === "oc/hy4-flash-free") {
+        return realFailure(429, "FreeUsageLimitError: Rate limit exceeded", null);
+      }
+      // Second model runs for > 5s before returning an empty SSE stream
+      vi.advanceTimersByTime(6500);
+      return new Response(
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { "Content-Type": "text/event-stream" } }
+      );
+    });
+
+    const result = await handleComboChat({
+      body: { model: "9-ocg-free" },
+      models: ["oc/hy4-flash-free", "ocg/beam-free"],
+      handleSingleModel,
+      log,
+      comboName: "9-ocg-free",
+    });
+
+    expect(result.status).toBe(429);
+    expect(unavailableResponse).toHaveBeenCalled();
+    const [, , retryAfterIso, retryHuman] = unavailableResponse.mock.calls.at(-1);
+    expect(retryHuman).not.toBe("reset after 0s");
+    expect(new Date(retryAfterIso).getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it("prefers longer parkMs over tiny hop cooldownMs (5s) for quota-limited earliestRetryAfter", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-02T10:00:00.000Z"));
+    fallbackHooks.customCheck = (status) => {
+      if (status === 429) return { shouldFallback: true, cooldownMs: 5000, parkMs: 60_000 };
+      return null;
+    };
+
+    const { result } = await runCombo(["oc/hy4-flash-free"], () =>
+      realFailure(429, "FreeUsageLimitError: Free usage limit reached.", null)
+    );
+
+    expect(result.status).toBe(429);
+    const [, , , retryHuman] = unavailableResponse.mock.calls.at(-1);
+    expect(retryHuman).toBe("reset after 60s");
+  });
+
+  it("matches singular 'exceed the model context limit' ([400003]) in extractUpstreamContextExceeded", async () => {
+    fallbackHooks.customCheck = () => ({ shouldFallback: false, cooldownMs: 0, modelError: true });
+
+    const { result } = await runCombo(["oc/hy4-flash-free"], () =>
+      realFailure(400, "Upstream request failed: [400003] Input tokens exceed the model context limit.", null)
+    );
+
+    expect(result.status).toBe(400);
+    const json = await result.json();
+    expect(json.error?.code).toBe("context_length_exceeded");
   });
 });
