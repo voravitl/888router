@@ -35,6 +35,7 @@ const REQUEST_SCOPED = [
   "exceed context limit",
   "exceeds the context window",
   "Upstream request failed: [invalid_request_error] the prompt exceeds the model context (request_id: gw-4b602097e417-12f8)",
+  "Upstream request failed: [400003] Input tokens exceed the model context limit.",
   "prompt is too long",
   "input is too long",
   "output_limit_exceeded",
@@ -136,5 +137,29 @@ describe("errorConfig: permanentModelError is identity death only", () => {
     expect(invalidTools.permanentModelError).toBe(false);
     expect(invalidTools.shouldFallback).toBe(false);
     expect(invalidTools.cooldownMs).toBe(0);
+  });
+
+  it("classifies [400003] 'Input tokens exceed the model context limit.' as request-scoped modelError (never locks account)", () => {
+    for (const msg of [
+      "Upstream request failed: [400003] Input tokens exceed the model context limit.",
+      '{"error":{"type":"invalid_request_error","message":"Upstream request failed: [400003] Input tokens exceed the model context limit."}}',
+    ]) {
+      const r = checkFallbackError(400, msg);
+      expect(r.modelError).toBe(true);
+      expect(r.permanentModelError).toBe(false);
+      expect(r.shouldFallback).toBe(false);
+      expect(r.cooldownMs).toBe(0);
+    }
+  });
+
+  it("gives FreeUsageLimitError a meaningful parkMs exceeding its hop cooldownMs", () => {
+    const r = checkFallbackError(
+      429,
+      '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached."}}',
+    );
+    expect(r.shouldFallback).toBe(true);
+    expect(r.cooldownMs).toBeGreaterThan(0);
+    expect(r.parkMs).toBeGreaterThan(r.cooldownMs);
+    expect(r.parkMs).toBeGreaterThanOrEqual(30_000);
   });
 });

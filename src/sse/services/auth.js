@@ -107,6 +107,17 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       return null;
     }
 
+    function buildStrikeBlockedResult(strikeBlock, lastError = null) {
+      const retryAfter = new Date(strikeBlock).toISOString();
+      return {
+        allRateLimited: true,
+        retryAfter,
+        retryAfterHuman: formatRetryAfter(retryAfter),
+        lastError,
+        lastErrorCode: 429,
+      };
+    }
+
     // Resolve the NEXT eligible virtual noAuth connection (single pool resolve).
     // Auto-rotate: no specific proxyPoolId → pick the first active pool not yet
     // excluded, resolve only that one (avoids N+1 sequential resolves).
@@ -134,6 +145,13 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       const specificPoolId = override.proxyPoolId || "";
 
       if (specificPoolId === "__direct__") {
+        const strikeBlock = isQuotaTrackedProvider(providerId) && model
+          ? isPairBlocked(providerId, "noauth", model)
+          : null;
+        if (strikeBlock && strikeBlock > Date.now()) {
+          log.warn("AUTH", `${providerId} | direct noauth strike-blocked until ${new Date(strikeBlock).toISOString()}`);
+          return buildStrikeBlockedResult(strikeBlock);
+        }
         return {
           id: "noauth",
           connectionId: "noauth",
@@ -170,13 +188,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
           : null;
         if (strikeBlock && strikeBlock > Date.now()) {
           log.warn("AUTH", `${providerId} | pinned pool ${specificPoolId} strike-blocked until ${new Date(strikeBlock).toISOString()}`);
-          return {
-            allRateLimited: true,
-            retryAfter: new Date(strikeBlock).toISOString(),
-            retryAfterHuman: formatRetryAfter(strikeBlock),
-            lastError: null,
-            lastErrorCode: 429,
-          };
+          return buildStrikeBlockedResult(strikeBlock);
         }
         // A pinned RELAY cannot carry a TLS-gated lane (see
         // RELAY_INELIGIBLE_NOAUTH_PROVIDERS): go Direct, loudly, instead of
@@ -326,6 +338,13 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       // credentials"), which makes Claude Code retry after the reset window
       // instead of showing "model may not exist".
       if (exclude.size === 0 && (pools.length === 0 || healthy.length > 0)) {
+        const strikeBlock = isQuotaTrackedProvider(providerId) && model
+          ? isPairBlocked(providerId, "noauth", model)
+          : null;
+        if (strikeBlock && strikeBlock > now) {
+          log.warn("AUTH", `${providerId} | direct noauth strike-blocked until ${new Date(strikeBlock).toISOString()}`);
+          return buildStrikeBlockedResult(strikeBlock);
+        }
         return {
           id: "noauth",
           connectionId: "noauth",
@@ -352,6 +371,14 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       let earliestReset = null;
       let earliestPoolError = null;
       let earliestStatus = null;
+      if (pools.length === 0 && isQuotaTrackedProvider(providerId) && model) {
+        const strikeBlock = isPairBlocked(providerId, "noauth", model);
+        if (strikeBlock && strikeBlock > now) {
+          earliestReset = strikeBlock;
+          earliestPoolError = null;
+          earliestStatus = 429;
+        }
+      }
       for (const pool of pools) {
         // A strike-blocked pool carries a real window even with no DB park.
         // Both key shapes — see the skip branch above for why.
@@ -722,7 +749,7 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
       const headerParkMs = resetsAtMs && resetsAtMs > Date.now()
         ? Math.min(resetsAtMs - Date.now(), MAX_RATE_LIMIT_COOLDOWN_MS)
         : 0;
-      const parkMs = rulePark ?? (headerParkMs || (cooldownMs ?? TRANSIENT_COOLDOWN_MS));
+      const parkMs = Math.max(rulePark || 0, headerParkMs) || (cooldownMs ?? TRANSIENT_COOLDOWN_MS);
       // Suspend-class rules return no newBackoffLevel, so the stored level is
       // carried over unchanged. That is intended: a quota window resets on the
       // host's own schedule, so a fixed park is the honest wait — doubling it
