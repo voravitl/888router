@@ -166,7 +166,21 @@ describe("noAuth pool picker honors the strike breaker", () => {
       resetsAtMs,
     );
     expect(mocks.updateProxyPool).toHaveBeenCalledTimes(1);
-    const withHeaderUntil = new Date(mocks.updateProxyPool.mock.calls[0][1].providerParks.opencode.models[MODEL].until).getTime();
-    expect(withHeaderUntil - beforeWithHeader).toBeGreaterThanOrEqual(9 * 60_000);
+    expect(new Date(mocks.updateProxyPool.mock.calls[0][1].providerParks.opencode.models[MODEL].until).getTime() - beforeWithHeader).toBeGreaterThanOrEqual(9 * 60_000);
+  });
+
+  it("strike-only providers trip STRIKE_429 CACHE_BLOCK 5m even when 3 strikes are spaced 70s apart", async () => {
+    let fakeNow = 1_700_000_000_000;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    try {
+      expect(await handleProviderQuotaError("opencode", "noauth", 429, MODEL, "public", {})).toBeNull();
+      fakeNow += 70_000; // 70s gap (> old 60s window, <= new 5m window)
+      expect(await handleProviderQuotaError("opencode", "noauth", 429, MODEL, "public", {})).toBeNull();
+      fakeNow += 70_000; // 140s from strike 1
+      const blockedUntil = await handleProviderQuotaError("opencode", "noauth", 429, MODEL, "public", {});
+      expect(blockedUntil).toBeGreaterThan(fakeNow);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

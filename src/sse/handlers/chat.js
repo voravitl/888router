@@ -441,7 +441,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     // failing instantly on the same aborted signal — one cancelled request took
     // the whole provider out of rotation (#517). Next aborts with ResponseAborted
     // (not AbortError), so trust the signal itself, not the failure's shape.
-    if (isClientAbort(null, candidateSignal)) {
+    if (isClientAbort(null, candidateSignal) || result.status === 499) {
       return result.response ?? errorResponse(499, "Request aborted");
     }
 

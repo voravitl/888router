@@ -1,3 +1,12 @@
+# v0.15.292 (2026-12-02)
+
+## Fix Upstream 60s Connect Timeout Misclassified as 499 Lock & Widen Strike-Only 429 Window
+- **Internal 60s connect/header timeouts convert to `504` (`UPSTREAM_TIMEOUT`) instead of `499 Request aborted` (`open-sse/executors/base.js`, `open-sse/utils/abort.js`, `open-sse/handlers/chatCore.js`, `src/sse/handlers/chat.js`)**:
+  - When `BaseExecutor`'s internal `connectCtrl` aborts an upstream request while the client `signal` is still open, it now raises an `UPSTREAM_TIMEOUT` (`status: 504`) error instead of propagating raw `AbortError`.
+  - `isClientAbort()` now treats `AbortError` as non-client-abort when an unaborted `signal` is provided, and `chat.js` guarantees any `result.status === 499` short-circuits immediately without invoking `markAccountUnavailable()` or locking `modelLock_*`.
+- **Widen `STRIKE_429` breaker window for strike-only providers (`src/sse/services/providerQuota.js`, `tests/unit/provider-quota-noauth-pool.test.js`)**:
+  - Providers without a live quota API (`opencode`, `ollama`) now accumulate 429/409 strikes across a 5-minute `STRIKE_ONLY_WINDOW_MS` (`5 * 60_000`) instead of 60s, preventing retries spaced >60s apart (by 60s retry-after or header timeouts) from resetting the 3-strike `CACHE_BLOCK 5m` counter.
+
 # v0.15.291 (2026-12-02)
 
 ## Fix `auto/best-free-1m` Bugs & Add Live `auto/opencode-free-notrain` Combo
