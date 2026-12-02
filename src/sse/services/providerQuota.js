@@ -53,7 +53,8 @@ const MIN_REFRESH_INTERVAL_MS = 30_000; // 30s between refreshes per connection
 // and never arm. The per-model keying in strikeKey() is what buys sensitivity
 // back in the shape that actually failed: one dead model immediately after a
 // live sibling, where an account-level key never armed at all.
-const STRIKE_WINDOW_MS = 60_000; // strikes older than this reset the count
+const STRIKE_WINDOW_MS = 60_000; // strikes older than this reset the count (quota-API providers)
+const STRIKE_ONLY_WINDOW_MS = 5 * 60_000; // wider window for strike-only providers (retries spaced >60s)
 const STRIKE_THRESHOLD = 3;
 const STRIKE_BLOCK_MS = 15 * 60_000;
 // Strike-only providers park for a SHORTER window: their limit is a rolling
@@ -383,9 +384,11 @@ export async function handleProviderQuotaError(providerId, connectionId, status,
     const key = strikeKey(providerId, connectionId, canonicalModel);
     const now = Date.now();
     const strike = strikeCounts.get(key);
-    // Fixed window anchored at the FIRST qualifying strike: three 429s must
-    // all land within 60s of that first one, not within 60s of each other.
-    const windowStart = strike && now - strike.windowStart <= STRIKE_WINDOW_MS ? strike.windowStart : now;
+    // Fixed window anchored at the FIRST qualifying strike: quota-API providers
+    // trip after 3 rapid 429s within 60s; strike-only providers (opencode/ollama)
+    // track across 5m so 60s retry-after/timeout gaps still reach 3 strikes.
+    const strikeWindowMs = hasQuotaApi ? STRIKE_WINDOW_MS : STRIKE_ONLY_WINDOW_MS;
+    const windowStart = strike && now - strike.windowStart <= strikeWindowMs ? strike.windowStart : now;
     const count = strike && windowStart === strike.windowStart ? strike.count + 1 : 1;
     strikeCounts.set(key, { count, windowStart });
     if (count >= STRIKE_THRESHOLD) {

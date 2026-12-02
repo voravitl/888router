@@ -218,17 +218,24 @@ export class BaseExecutor {
         return { response, url, headers, transformedBody, toolNameMap };
       } catch (error) {
         clearTimeout(connectTimer);
+        const isConnectTimeout = connectCtrl.signal.aborted && !signal?.aborted;
+        if (isConnectTimeout) {
+          const timeoutError = new Error(`fetch connect timeout (${timeoutMs}ms)`);
+          timeoutError.code = "UPSTREAM_TIMEOUT";
+          timeoutError.status = HTTP_STATUS.GATEWAY_TIMEOUT;
+          error = timeoutError;
+        }
         lastError = error;
-        const isConnectTimeout = connectCtrl.signal.aborted && error.name === "AbortError";
         dbg("FETCH", `${this.provider.toUpperCase()} ✖ ${error.name}: ${error.message}${isConnectTimeout ? " (connect timeout)" : ""}`);
         // The client going away is not a retryable network error. Next aborts the
         // request signal with ResponseAborted (not AbortError), so also trust the
         // signal itself (#517). A connect timeout is internal — convert it to a
-        // retryable network error instead of propagating the AbortError.
-        if (signal?.aborted || (isClientAbort(error) && !isConnectTimeout)) throw error;
+        // retryable 504 timeout error instead of propagating AbortError.
+        if (signal?.aborted || (isClientAbort(error, signal) && !isConnectTimeout)) throw error;
 
-        // Map network/fetch exceptions to 502 retry config (skip in-executor retry when in combo for fast failover)
-        if (!isCombo && await tryRetry(urlIndex, HTTP_STATUS.BAD_GATEWAY, `network "${error.message}"`)) { urlIndex--; continue; }
+        // Map network/fetch exceptions to 502/504 retry config (skip in-executor retry when in combo for fast failover)
+        const retryStatus = isConnectTimeout ? HTTP_STATUS.GATEWAY_TIMEOUT : HTTP_STATUS.BAD_GATEWAY;
+        if (!isCombo && await tryRetry(urlIndex, retryStatus, `network "${error.message}"`)) { urlIndex--; continue; }
 
         if (urlIndex + 1 < fallbackCount) {
           log?.debug?.("RETRY", `Error on ${url}, trying fallback ${urlIndex + 1}`);

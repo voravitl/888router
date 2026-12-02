@@ -38,6 +38,10 @@ describe("isClientAbort", () => {
   it("does not mistake the executor's own connect timeout for a client abort", () => {
     expect(isClientAbort(new Error("fetch connect timeout"))).toBe(false);
     expect(isClientAbort(new Error("fetch connect timeout"), new AbortController().signal)).toBe(false);
+    expect(isClientAbort(Object.assign(new Error("Upstream header timeout"), { code: "UPSTREAM_TIMEOUT" }), null)).toBe(false);
+    expect(isClientAbort(new DOMException("The operation was aborted", "AbortError"), new AbortController().signal)).toBe(false);
+    // Next.js ResponseAborted still triggers even if caller passes an unaborted secondary signal
+    expect(isClientAbort(new ResponseAborted(), new AbortController().signal)).toBe(true);
   });
 
   it("is false for ordinary failures and missing input", () => {

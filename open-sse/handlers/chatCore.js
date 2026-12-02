@@ -731,15 +731,17 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     // request signal with ResponseAborted (not AbortError), so trust the signal
     // too — otherwise it is logged and classified as a 502 "Unknown error" (#517).
     const clientAborted = isClientAbort(error, signal);
+    const isUpstreamTimeout = !clientAborted && (error?.code === "UPSTREAM_TIMEOUT" || error?.status === HTTP_STATUS.GATEWAY_TIMEOUT);
+    const failureStatus = clientAborted ? 499 : (isUpstreamTimeout ? HTTP_STATUS.GATEWAY_TIMEOUT : HTTP_STATUS.BAD_GATEWAY);
     trackPendingRequest(model, provider, connectionId, false, true);
-    appendRequestLog({ model, provider, connectionId, status: `FAILED ${clientAborted ? 499 : HTTP_STATUS.BAD_GATEWAY}` }).catch(() => { });
+    appendRequestLog({ model, provider, connectionId, status: `FAILED ${failureStatus}` }).catch(() => { });
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId, clientModel,
       latency: { ttft: 0, total: Date.now() - requestStartTime },
       tokens: { prompt_tokens: 0, completion_tokens: 0 },
       request: extractRequestConfig(body, stream),
       providerRequest: translatedBody || null,
-      response: { error: error.message || String(error), status: clientAborted ? 499 : 502, thinking: null },
+      response: { error: error.message || String(error), status: failureStatus, thinking: null },
       status: "error",
       prunerStats,
       rtkStats,
@@ -751,9 +753,9 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       streamController.handleError(error);
       return createErrorResult(499, "Request aborted");
     }
-    const errMsg = formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY);
+    const errMsg = formatProviderError(error, provider, model, failureStatus);
     console.log(`${COLORS.red}[ERROR] ${errMsg}${COLORS.reset}`);
-    const localResult = createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
+    const localResult = createErrorResult(failureStatus, errMsg);
     // A LOCAL failure (missing configuration) never reached the upstream, so
     // it says nothing about the relay and cannot be fixed by trying another
     // one. Flag it so the caller neither parks the pool nor rotates.
