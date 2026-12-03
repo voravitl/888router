@@ -11,18 +11,22 @@ function newToolCallId(name) {
   return `call_${randomUUID().replace(/-/g, "").slice(0, 16)}_${String(name).replace(/[^a-zA-Z0-9_-]/g, "")}`;
 }
 
-const XML_TOOL_CALL_REGEX = /<(?:tool_call|tool_use|function_call)>([\s\S]*?)(?:<\/(?:tool_call|tool_use|function_call|｜｜DSML｜｜|｜｜)>|(?=<(?:tool_call|tool_use|function_call)>))/gi;
+const XML_TOOL_CALL_REGEX = /<(?:tool_call|tool_use|function_call)>([\s\S]*?)(?:<\/(?:tool_call|tool_use|function_call|call_call|\uFF5C{1,2}DSML\uFF5C{1,2}[\s\w_]*|\uFF5C{1,2})>|(?=<(?:tool_call|tool_use|function_call)>))/gi;
 const MARKDOWN_JSON_REGEX = /```json\s*(\{[\s\S]*?"name"[\s\S]*?\})\s*```/gi;
 
-// DeepSeek emits tags built from the fullwidth vertical bar (U+FF5C), not "|".
-// Native form: <｜｜DSML｜｜tool_calls> <｜｜DSML｜｜invoke name="X"> <｜｜DSML｜｜parameter name="k">v</｜｜DSML｜｜parameter>
-const DSML_NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
+// DeepSeek emits tags built from the fullwidth vertical bar (U+FF5C), not "|" —
+// in both double (<｜｜DSML｜｜invoke>) and single (<｜DSML｜ invoke>) forms with optional whitespace.
+const DSML_NS_SRC = "\\uFF5C{1,2}DSML\\uFF5C{1,2}\\s*";
 const DSML_INVOKE_REGEX = new RegExp(
-  `<${DSML_NS}invoke\\s+name="([^"]+)"[^>]*>([\\s\\S]*?)</${DSML_NS}invoke>`, "gi");
+  `<${DSML_NS_SRC}invoke\\s+name="([^"]+)"[^>]*>([\\s\\S]*?)</${DSML_NS_SRC}invoke>`, "gi");
 const DSML_PARAM_REGEX = new RegExp(
-  `<${DSML_NS}parameter\\s+name="([^"]+)"(?:\\s+string="(true|false)")?[^>]*>([\\s\\S]*?)</${DSML_NS}parameter>`, "gi");
-const DSML_MARKUP_REGEX = new RegExp(
-  `</?${DSML_NS}[\\w_]*[^>]*>|<\\/(?:tool_call|tool_use|function_call)>|<(?:｜｜DSML｜｜|｜｜)>`, "gi");
+  `<${DSML_NS_SRC}parameter\\s+name="([^"]+)"(?:\\s+string="(true|false)")?[^>]*>([\\s\\S]*?)</${DSML_NS_SRC}parameter>`, "gi");
+const DSML_MARKUP_REGEX = /<\/?\uFF5C{1,2}DSML\uFF5C{1,2}[^>]*>|<\/(?:tool_call|tool_use|function_call|call_call)>|<\uFF5C{1,2}(?:DSML\uFF5C{1,2})?>/gi;
+
+/** Strips lingering DSML / closing tool-call tag residue without altering surrounding whitespace. */
+export function stripLingeringToolMarkup(text) {
+  return typeof text === "string" ? text.replace(DSML_MARKUP_REGEX, "") : text;
+}
 
 /** DSML <parameter> body: string="true" stays verbatim, otherwise parse as JSON. */
 function decodeDsmlParam(raw, isString) {
@@ -180,7 +184,7 @@ export function parseUniversalToolCalls(text, declaredToolNames = new Set()) {
   }
 
   // Strip any lingering DSML / tool tag residue from cleanText
-  cleanText = cleanText.replace(DSML_MARKUP_REGEX, "").trim();
+  cleanText = stripLingeringToolMarkup(cleanText).trim();
 
   if (toolCalls.length > 0) {
     return {

@@ -24,6 +24,16 @@ describe("Universal Tool Call & MCP Engine", () => {
     const openRes = shouldInjectUniversalToolPrompt(body, { model: "deepseek-v4.1-flash:1017", provider: "ollama", capabilities: { tools: true } });
     expect(openRes).toBe(false);
 
+    // OpenCode Zen -free models & big-pickle serve native delta.tool_calls -> must NOT go through the text shim
+    expect(shouldInjectUniversalToolPrompt(body, { model: "deepseek-v4.1-flash-free", provider: "opencode", capabilities: { tools: true } })).toBe(false);
+    expect(shouldInjectUniversalToolPrompt(body, { model: "hy4-flash-free", provider: "opencode", capabilities: { tools: true } })).toBe(false);
+    expect(shouldInjectUniversalToolPrompt(body, { model: "big-pickle", provider: "opencode", capabilities: { tools: true } })).toBe(false);
+    expect(shouldInjectUniversalToolPrompt(body, { model: "some-model-free", provider: "opencode" })).toBe(false);
+
+    // Explicit exact denylist & capabilities.tools === false on -free models STILL inject the shim
+    expect(shouldInjectUniversalToolPrompt(body, { model: "jev-1.13-free", provider: "opencode", capabilities: { tools: false } })).toBe(true);
+    expect(shouldInjectUniversalToolPrompt(body, { model: "some-model-free", provider: "opencode", capabilities: { tools: false } })).toBe(true);
+
     // Model with explicit capabilities.tools === false should inject
     const noToolRes = shouldInjectUniversalToolPrompt(body, { model: "custom-model", provider: "custom", capabilities: { tools: false } });
     expect(noToolRes).toBe(true);
@@ -628,5 +638,59 @@ describe("resolveUniversalToolsMode precedence", () => {
     expect(followedByText.guard.isEmpty()).toBe(false);
     expect(followedByText.outputText).toContain("Here is the real answer.");
     expect(followedByText.outputText).not.toContain("[Tool call");
+  });
+
+  it("parses and strips </call_call>, single-bar </｜DSML｜ calls>, </｜DSML｜_call>, and single-bar DSML invokes without leaking markup", async () => {
+    const streamText = async (rawText) => {
+      const shim = createStreamToolShimTransformStream([{ name: "shell" }], "openai");
+      const writer = shim.writable.getWriter();
+      const readPromise = new Response(shim.readable).text();
+      for (let i = 0; i < rawText.length; i += 3) {
+        await writer.write(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content: rawText.slice(i, i + 3) } }] })}\n\n`));
+      }
+      await writer.close();
+      return readPromise;
+    };
+
+    // 1. Hallucinated </call_call> closer
+    const callCallText = `<tool_call>\n{"name": "shell", "arguments": {"command":"echo ok"}}\n</call_call>`;
+    const parsedCallCall = parseUniversalToolCalls(callCallText, new Set(["shell"]));
+    expect(parsedCallCall.hasToolCalls).toBe(true);
+    expect(parsedCallCall.toolCalls[0].function.name).toBe("shell");
+    const streamedCallCall = await streamText(callCallText);
+    expect(streamedCallCall).toContain('"name":"shell"');
+    expect(streamedCallCall).not.toContain("call_call");
+
+    // 2. Hybrid <tool_call> closed by single-bar </｜DSML｜_call> + trailing </｜DSML｜ calls>
+    const hybridDsml = `<tool_call>\n{"name": "shell", "arguments": {"command":"echo ok"}}\n</\uFF5CDSML\uFF5C_call>\n</\uFF5CDSML\uFF5C calls>`;
+    const parsedHybrid = parseUniversalToolCalls(hybridDsml, new Set(["shell"]));
+    expect(parsedHybrid.hasToolCalls).toBe(true);
+    expect(parsedHybrid.toolCalls[0].function.name).toBe("shell");
+    expect(parsedHybrid.text).toBeNull();
+    const streamedHybrid = await streamText(hybridDsml);
+    expect(streamedHybrid).toContain('"name":"shell"');
+    expect(streamedHybrid).not.toContain("DSML");
+
+    // 3. Standalone stray </｜DSML｜\ncalls>\n before normal assistant prose
+    const strayBeforeProse = `</\uFF5CDSML\uFF5C\ncalls>\n\nอ่านไอเดียครบแล้ว`;
+    const streamedProse = await streamText(strayBeforeProse);
+    const assembledText = streamedProse
+      .split("\n")
+      .filter((l) => l.startsWith("data: ") && !l.includes("[DONE]"))
+      .map((l) => JSON.parse(l.slice(6)).choices?.[0]?.delta?.content || "")
+      .join("");
+    expect(assembledText).toContain("อ่านไอเดียครบแล้ว");
+    expect(streamedProse).not.toContain("DSML");
+    expect(streamedProse).not.toContain("calls>");
+
+    // 4. Single-bar native DSML invoke block with spaces
+    const S = "\uFF5CDSML\uFF5C ";
+    const singleBarInvoke = `<${S}calls><${S}invoke name="shell"><${S}parameter name="command" string="true">ls</${S}parameter></${S}invoke></${S}calls>`;
+    const parsedSingle = parseUniversalToolCalls(singleBarInvoke, new Set(["shell"]));
+    expect(parsedSingle.hasToolCalls).toBe(true);
+    expect(parsedSingle.toolCalls[0].function.name).toBe("shell");
+    const streamedSingle = await streamText(singleBarInvoke);
+    expect(streamedSingle).toContain('"name":"shell"');
+    expect(streamedSingle).not.toContain("DSML");
   });
 });

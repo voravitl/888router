@@ -98,6 +98,13 @@ function extractEntryMetadata(provider, m) {
       : typeof reasoningCap?.supported === "boolean"
         ? reasoningCap.supported
         : undefined;
+  const toolsCap = m.capabilities?.tools;
+  const tools =
+    typeof toolsCap === "boolean"
+      ? toolsCap
+      : typeof toolsCap?.supported === "boolean"
+        ? toolsCap.supported
+        : undefined;
 
   return {
     ref: `${provider}/${id}`,
@@ -107,6 +114,7 @@ function extractEntryMetadata(provider, m) {
     maxOutput,
     ...(typeof vision === "boolean" ? { vision } : {}),
     ...(typeof reasoning === "boolean" ? { reasoning } : {}),
+    ...(typeof tools === "boolean" ? { tools } : {}),
   };
 }
 
@@ -280,6 +288,7 @@ export async function ensureOpenCodeFreeNoTrainFresh({
           ...(entry.maxOutput ? { maxOutput: entry.maxOutput } : {}),
           ...(typeof entry.vision === "boolean" ? { vision: entry.vision } : {}),
           ...(typeof entry.reasoning === "boolean" ? { reasoning: entry.reasoning } : {}),
+          ...(typeof entry.tools === "boolean" ? { tools: entry.tools } : {}),
         };
         if (Object.keys(caps).length > 0) {
           registerDynamicCapabilitiesScoped(entry.provider, entry.id, caps);
