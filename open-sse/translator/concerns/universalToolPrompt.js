@@ -4,11 +4,10 @@
 const NON_TOOL_DENYLIST_EXACT = new Set([
   "deepseek-v4-flash-free",
   "mimo-v2.5-free",
-  "big-pickle",
+  "jev-1.13-free",
 ]);
 
 const NON_TOOL_DENYLIST_SUFFIXES = [
-  "-free",
   "-base",
   "-r1",
   "/r1",
@@ -90,8 +89,9 @@ export function shouldInjectUniversalToolPrompt(body, modelInfo = {}, options = 
 
   const modelName = String(modelInfo.model || body.model || "").toLowerCase();
 
-  // Denylisted open models. Providers are not denylisted wholesale: ollama.com serves
-  // native tool calls (verified live), and a model without tools is flagged by capabilities.tools.
+  // Denylisted open models. Providers and generic `-free` models are not denylisted
+  // wholesale: OpenCode Zen `-free` models and `big-pickle` serve native delta.tool_calls
+  // (verified live), and models without tool support use capabilities.tools === false or exact entries.
   if (NON_TOOL_DENYLIST_EXACT.has(modelName)) {
     return true;
   }

@@ -2,22 +2,32 @@
 // Intercepts streaming text chunks from non-tool models, parses delta text from SSE JSON payloads,
 // buffers <tool_call> XML tags across chunk boundaries, and emits spec-compliant SSE tool_calls events.
 
-import { parseUniversalToolCalls, getDeclaredToolNames } from "../translator/concerns/universalToolParser.js";
+import { parseUniversalToolCalls, getDeclaredToolNames, stripLingeringToolMarkup } from "../translator/concerns/universalToolParser.js";
 import { repairAndParseJson } from "../translator/concerns/jsonAutoRepair.js";
 
 const MAX_BUFFER_SIZE = 64 * 1024; // 64KB safety cap against memory DoS
 const REJECTED_TOOL_FALLBACK_TEXT = "[Tool call omitted: invalid or undeclared tool]";
 
-// DeepSeek DSML namespace uses the fullwidth vertical bar (U+FF5C), not "|".
+// DeepSeek DSML namespace uses the fullwidth vertical bar (U+FF5C), not "|",
+// in both double (｜｜DSML｜｜) and single (｜DSML｜) forms, with optional whitespace.
 const DSML_NS = "\uFF5C\uFF5CDSML\uFF5C\uFF5C";
 const DSML_OPEN = `<${DSML_NS}`;
 const DSML_CLOSE = `</${DSML_NS}`;
+const DSML_OPEN_RE = /<\uFF5C{1,2}DSML\uFF5C{1,2}/;
+const DSML_CLOSE_TAG_RE = /<\/\uFF5C{1,2}DSML\uFF5C{1,2}[^>]*>/;
+const DSML_STRAY_CLOSE_INCOMPLETE_RE = /<\/\uFF5C{1,2}DSML\uFF5C{1,2}[^>]*$/;
+const DSML_TOOL_CALLS_OPEN_RE = /<\uFF5C{1,2}DSML\uFF5C{1,2}\s*(?:tool_)?calls\b/i;
+const DSML_TOOL_CALLS_CLOSE_RE = /<\/\uFF5C{1,2}DSML\uFF5C{1,2}\s*(?:tool_)?calls>/i;
+const DSML_INVOKE_CLOSE_RE = /<\/\uFF5C{1,2}DSML\uFF5C{1,2}\s*invoke>/i;
+
 // Parse a DSML block only once it is whole: "</…parameter>" closes mid-call, and inside a
 // <…tool_calls> wrapper every invoke must be parsed in one round (else the closer leaks as text).
-// A <tool_call> wrapper is closed by "</tool_call>", which HAS_CLOSE_TOOL_TAG already checks.
-const hasClosedDsmlBlock = (text) => text.includes("<tool_call>") ? false : text.includes(`${DSML_OPEN}tool_calls`)
-  ? text.includes(`${DSML_CLOSE}tool_calls>`)
-  : text.includes(`${DSML_CLOSE}invoke>`);
+// A <tool_call> wrapper terminated by a stray DSML close tag (e.g. </｜DSML｜_call>) also closes immediately.
+const hasClosedDsmlBlock = (text) => text.includes("<tool_call>")
+  ? DSML_CLOSE_TAG_RE.test(text)
+  : DSML_TOOL_CALLS_OPEN_RE.test(text)
+    ? DSML_TOOL_CALLS_CLOSE_RE.test(text)
+    : DSML_INVOKE_CLOSE_RE.test(text);
 
 const TAG_PREFIXES = [
   "<tool_call>",
@@ -26,16 +36,31 @@ const TAG_PREFIXES = [
   "</tool_call>",
   "</tool_use>",
   "</function_call>",
+  "</call_call>",
   "</｜｜DSML｜｜>",
   "</｜｜",
+  "</｜DSML｜",
+  "</｜",
   "<｜｜DSML｜｜>",
+  "<｜DSML｜",
   "<｜｜>",
   DSML_OPEN,
   DSML_CLOSE
 ];
 
-const HAS_OPEN_TOOL_TAG = (text) => text.includes("<tool_call>") || text.includes("<tool_use>") || text.includes("<function_call>") || text.includes("<｜｜DSML｜｜>") || text.includes("<｜｜>") || text.includes(DSML_OPEN);
-const HAS_CLOSE_TOOL_TAG = (text) => text.includes("</tool_call>") || text.includes("</tool_use>") || text.includes("</function_call>") || text.includes("</｜｜DSML｜｜>") || text.includes("</｜｜>") || hasClosedDsmlBlock(text);
+const HAS_OPEN_TOOL_TAG = (text) => text.includes("<tool_call>") || text.includes("<tool_use>") || text.includes("<function_call>") || text.includes("<｜｜DSML｜｜>") || text.includes("<｜｜>") || DSML_OPEN_RE.test(text);
+const HAS_CLOSE_TOOL_TAG = (text) => text.includes("</tool_call>") || text.includes("</tool_use>") || text.includes("</function_call>") || text.includes("</call_call>") || text.includes("</｜｜DSML｜｜>") || text.includes("</｜｜>") || text.includes("</｜>") || hasClosedDsmlBlock(text);
+
+/** Returns the start index of the last regex match in `text`, or -1. */
+function lastRegexIndex(text, regex) {
+  const re = new RegExp(regex.source, regex.flags.includes("g") ? regex.flags : `${regex.flags}g`);
+  let last = -1;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    last = m.index;
+  }
+  return last;
+}
 
 /**
  * Checks if the trailing characters of `text` match a partial prefix of any XML tool tag.
@@ -66,7 +91,7 @@ function extractUnclosedBuffer(text) {
     text.lastIndexOf("<function_call>"),
     text.lastIndexOf("<｜｜DSML｜｜>"),
     text.lastIndexOf("<｜｜>"),
-    text.lastIndexOf(DSML_OPEN)
+    lastRegexIndex(text, DSML_OPEN_RE)
   ].filter(idx => idx !== -1);
 
   if (openIndices.length > 0) {
@@ -75,10 +100,12 @@ function extractUnclosedBuffer(text) {
       text.lastIndexOf("</tool_call>"),
       text.lastIndexOf("</tool_use>"),
       text.lastIndexOf("</function_call>"),
+      text.lastIndexOf("</call_call>"),
       text.lastIndexOf("</｜｜DSML｜｜>"),
       text.lastIndexOf("</｜｜>"),
       text.lastIndexOf("</｜｜"),
-      text.lastIndexOf(DSML_CLOSE)
+      text.lastIndexOf("</｜>"),
+      lastRegexIndex(text, DSML_CLOSE_TAG_RE)
     ].filter(idx => idx !== -1);
 
     const lastCloseCall = closeIndices.length > 0 ? Math.max(...closeIndices) : -1;
@@ -284,18 +311,28 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
         }
 
         if (!inToolTag && textBuffer) {
-          const holdLen = getPartialTagPrefixLength(textBuffer);
-          if (holdLen > 0) {
-            const safeText = textBuffer.slice(0, textBuffer.length - holdLen);
-            if (safeText) {
-              emitTextChunk(safeText, json, clientFormat, controller);
+          const incompleteClose = textBuffer.match(DSML_STRAY_CLOSE_INCOMPLETE_RE);
+          if (incompleteClose) {
+            const prefix = stripLingeringToolMarkup(textBuffer.slice(0, incompleteClose.index));
+            if (prefix) {
+              emitTextChunk(prefix, json, clientFormat, controller);
             }
-            textBuffer = textBuffer.slice(textBuffer.length - holdLen);
+            textBuffer = textBuffer.slice(incompleteClose.index);
           } else {
-            if (textBuffer) {
-              emitTextChunk(textBuffer, json, clientFormat, controller);
+            const holdLen = getPartialTagPrefixLength(textBuffer);
+            if (holdLen > 0) {
+              const safeText = stripLingeringToolMarkup(textBuffer.slice(0, textBuffer.length - holdLen));
+              if (safeText) {
+                emitTextChunk(safeText, json, clientFormat, controller);
+              }
+              textBuffer = textBuffer.slice(textBuffer.length - holdLen);
+            } else {
+              const cleanOut = stripLingeringToolMarkup(textBuffer);
+              if (cleanOut) {
+                emitTextChunk(cleanOut, json, clientFormat, controller);
+              }
+              textBuffer = "";
             }
-            textBuffer = "";
           }
         }
         pendingEventName = "";
@@ -535,7 +572,10 @@ export function createStreamToolShimTransformStream(tools = [], clientFormat = "
 
       // Emit any remaining text in textBuffer
       if (textBuffer.length > 0) {
-        emitTextChunk(textBuffer, null, clientFormat, controller);
+        const cleanRem = inToolTag ? textBuffer : stripLingeringToolMarkup(textBuffer);
+        if (cleanRem) {
+          emitTextChunk(cleanRem, null, clientFormat, controller);
+        }
         textBuffer = "";
       }
 

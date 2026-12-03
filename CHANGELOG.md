@@ -1,3 +1,13 @@
+# v0.15.293 (2026-12-03)
+
+## Fix OpenCode `-free` Native Tool Calling & Hardening Single-Bar DSML / `</call_call>` Cleanup
+- **Stop forcing tool-capable `-free` models and `big-pickle` through the XML text tool shim (`open-sse/translator/concerns/universalToolPrompt.js`, `open-sse/services/opencodeFreeNoTrain.js`, `tests/unit/universal-tool-engine.test.js`, `tests/unit/opencode-free-notrain.test.js`)**:
+  - Removed blanket `"-free"` from `NON_TOOL_DENYLIST_SUFFIXES` and removed `"big-pickle"` from `NON_TOOL_DENYLIST_EXACT`, replacing it with explicit `"jev-1.13-free"` (which declares `capabilities.tools.supported: false`). Verified live that all 9 tool-capable OpenCode Zen `-free` / `big-pickle` models return clean native OpenAI `delta.tool_calls` without `<tool_call>` / DSML garbling or `identical_tool_loop` retries.
+  - Propagated `capabilities.tools.supported` into dynamic scoped capabilities inside `open-sse/services/opencodeFreeNoTrain.js` (`extractEntryMetadata` + `ensureOpenCodeFreeNoTrainFresh`).
+- **Harden DSML & stray closer cleanup in parser and stream shim (`open-sse/translator/concerns/universalToolParser.js`, `open-sse/transformer/streamToolShim.js`)**:
+  - Generalized `XML_TOOL_CALL_REGEX`, `DSML_INVOKE_REGEX`, `DSML_PARAM_REGEX`, and `DSML_MARKUP_REGEX` to support both single (`｜DSML｜`) and double (`｜｜DSML｜｜`) fullwidth bars, optional whitespace/newlines (`</｜DSML｜ calls>`, `</｜DSML｜_call>`, `</｜DSML｜ invoke>`), and hallucinated `</call_call>` closers.
+  - Exported `stripLingeringToolMarkup()` (without trimming whitespace) and wired it into `streamToolShim.js` alongside split-chunk buffering (`DSML_STRAY_CLOSE_INCOMPLETE_RE`) so stray `</｜DSML｜...>` and `</call_call>` tokens never leak into assistant text.
+
 # v0.15.292 (2026-12-02)
 
 ## Fix Upstream 60s Connect Timeout Misclassified as 499 Lock & Widen Strike-Only 429 Window

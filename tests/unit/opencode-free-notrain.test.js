@@ -80,7 +80,7 @@ const SAMPLE_ZEN_CATALOG = {
       id: "hy4-flash-free",
       type: "chat",
       modalities: { input: ["text", "image/png"], output: ["text"] },
-      capabilities: { reasoning: { supported: true } },
+      capabilities: { reasoning: { supported: true }, tools: { supported: true } },
       cost: { text: { input: { price: 0 }, output: { price: 0 } } },
       limit: { context: 1048576, output: 65536 },
     },
@@ -135,7 +135,7 @@ describe("OpenCode Go + Zen live zero-training free combo", () => {
           id: "future-go-clean-free",
           type: "chat",
           modalities: { input: ["text", "image/webp"], output: ["text"] },
-          capabilities: { reasoning: { supported: true } },
+          capabilities: { reasoning: { supported: true }, tools: { supported: true } },
           cost: { text: { input: { price: 0 }, output: { price: 0 } } },
           limit: { context: 1048576, output: 131072 },
           go: { training: false, zdr: true },
@@ -159,6 +159,7 @@ describe("OpenCode Go + Zen live zero-training free combo", () => {
       maxOutput: 131072,
       vision: true,
       reasoning: true,
+      tools: true,
     });
   });
 
@@ -230,6 +231,13 @@ describe("OpenCode Go + Zen live zero-training free combo", () => {
       contextWindow: 1048576,
       maxOutput: 65536,
       reasoning: true,
+    });
+    expect(getCapabilitiesForModel("opencode", "hy4-flash-free")).toMatchObject({
+      contextWindow: 1048576,
+      maxOutput: 65536,
+      vision: true,
+      reasoning: true,
+      tools: true,
     });
 
     // Inside TTL -> cached without refetching
